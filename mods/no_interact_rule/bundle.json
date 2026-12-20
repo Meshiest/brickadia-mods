@@ -1,0 +1,41 @@
+{
+	"type": "Mod",
+	"id": "3046cef7-9ff4-493a-ab5c-883b119b3ec3",
+	"modId": "no_interact_rule",
+	"name": "No Interaction Rule",
+	"version": "1.0.1",
+	"galleryVersion": 2,
+	"tags": [
+		"60470782-fb12-5834-82b5-20d078c673f6",
+		"ec9d331e-e43c-483a-bfb9-5862cdd519e5"
+	],
+	"authors": [
+		{
+			"id": "60eab7e7-9aa9-4647-83e4-6ce4ec66ae7d",
+			"name": "cake"
+		}
+	],
+	"createdAt": "0001.01.01-00.00.00",
+	"updatedAt": "0001.01.01-00.00.00",
+	"description": "A Game Rule to block players from clicking on bricks. Has an option to allow clicking on seats",
+	"color":
+	{
+		"r": 1,
+		"g": 1,
+		"b": 1,
+		"a": 1
+	},
+	"dependencies": [
+		{
+			"id": "00000000-0000-0000-0000-000000000000",
+			"modId": "base",
+			"name": "",
+			"version": ">=0.4.0",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		}
+	],
+	"gameVersion": "",
+	"aiDisclosure": "Research"
+}

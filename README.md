@@ -1,0 +1,23 @@
+# personal-mods
+
+My own Brickadia mods. Each folder in `mods/` is a complete mod, the same files the game loads
+from `Saved/Mods/<modId>/`. More mods are at <https://mods.brickadia.dev>.
+
+| Icon | Mod | Description | Needs | Share code |
+|---|---|---|---|---|
+| <img src="mods/chat_command_gate/icon.jpg" width="48" alt=""> | [`chat_command_gate`](mods/chat_command_gate) | A gate that fires on chat messages starting with a prefix, such as `!hello` | base | `e4k-w44-r9z`: View [In-Game](steam://run/2199420//?galleryMod=e4k-w44-r9z) or in the [Gallery](https://brickadia.com/gallery/e4k-w44-r9z) |
+| <img src="mods/no_interact_rule/icon.jpg" width="48" alt=""> | [`no_interact_rule`](mods/no_interact_rule) | A game rule that stops players from interacting with bricks | base | `y71-d4p-d4a`: View [In-Game](steam://run/2199420//?galleryMod=y71-d4p-d4a) or in the [Gallery](https://brickadia.com/gallery/y71-d4p-d4a) |
+| <img src="mods/rate_limit_gate/icon.jpg" width="48" alt=""> | [`rate_limit_gate`](mods/rate_limit_gate) | A gate that rate-limits exec signals per key | base | `76p-91h-590`: View [In-Game](steam://run/2199420//?galleryMod=76p-91h-590) or in the [Gallery](https://brickadia.com/gallery/76p-91h-590) |
+
+## Install
+
+Install the mods in-game, then add them to your world. To find one in the mod gallery, search
+for its share code from the table above. To run one from this repo instead, copy
+its folder into the game's Mods folder:
+
+- client: `%LOCALAPPDATA%\Brickadia\Saved\Mods\<modId>\`;
+- server: `<server>/data/Saved/Mods/<modId>/`.
+
+## License
+
+Everything here (code and images) is under the [MIT License](LICENSE).

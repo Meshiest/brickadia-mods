@@ -1,0 +1,41 @@
+{
+	"type": "Mod",
+	"id": "fbea93d1-7c82-46b9-b5f4-958504093528",
+	"modId": "chat_command_gate",
+	"name": "Chat Command Gate",
+	"version": "1.0.1",
+	"galleryVersion": 2,
+	"tags": [
+		"60470782-fb12-5834-82b5-20d078c673f6",
+		"b6b431c0-96b4-5c2a-9c25-77a063869d0f"
+	],
+	"authors": [
+		{
+			"id": "60eab7e7-9aa9-4647-83e4-6ce4ec66ae7d",
+			"name": "cake"
+		}
+	],
+	"createdAt": "0001.01.01-00.00.00",
+	"updatedAt": "0001.01.01-00.00.00",
+	"description": "An alternative to the /chatcommand event gate that supports public !chat commands",
+	"color":
+	{
+		"r": 1,
+		"g": 1,
+		"b": 1,
+		"a": 1
+	},
+	"dependencies": [
+		{
+			"id": "00000000-0000-0000-0000-000000000000",
+			"modId": "base",
+			"name": "",
+			"version": ">=0.4.0",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		}
+	],
+	"gameVersion": "",
+	"aiDisclosure": "Partial"
+}
