@@ -1,0 +1,50 @@
+{
+	"type": "Mod",
+	"id": "308146d2-fb30-4209-8a08-94fd78aec5c8",
+	"modId": "invisible_player_gate",
+	"name": "Invisible Player Gate",
+	"version": "1.0.0",
+	"galleryVersion": 1,
+	"tags": [
+		"ec9d331e-e43c-483a-bfb9-5862cdd519e5",
+		"642d2fa9-268f-4790-bab6-96f83280d121"
+	],
+	"authors": [
+		{
+			"id": "60eab7e7-9aa9-4647-83e4-6ce4ec66ae7d",
+			"name": "cake"
+		}
+	],
+	"createdAt": "0001.01.01-00.00.00",
+	"updatedAt": "0001.01.01-00.00.00",
+	"description": "Set character visibility with an admin gate or game rule",
+	"color":
+	{
+		"r": 1,
+		"g": 1,
+		"b": 1,
+		"a": 1
+	},
+	"dependencies": [
+		{
+			"id": "00000000-0000-0000-0000-000000000000",
+			"modId": "base",
+			"name": "",
+			"version": ">=0.4.0",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		},
+		{
+			"id": "ba33f687-20d8-4f04-884c-63abba6b1dab",
+			"modId": "lib_helpers",
+			"name": "",
+			"version": ">=0.4.4",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		}
+	],
+	"gameVersion": "",
+	"aiDisclosure": "Partial"
+}
