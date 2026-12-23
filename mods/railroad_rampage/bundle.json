@@ -1,0 +1,53 @@
+{
+	"type": "Mod",
+	"id": "cfc2aeed-ebce-4929-8f2c-c0d92b188814",
+	"modId": "railroad_rampage",
+	"name": "Railroad Rampage",
+	"version": "0.1.0",
+	"galleryVersion": 1,
+	"tags": [
+		"10658665-c957-5d15-8889-60ae508d9763",
+		"59ba9b75-00b8-5a61-bd97-f6bc0b69d526",
+		"56c232be-f0c9-5deb-8200-2034b43016d6",
+		"f0b285eb-ced0-5722-baab-ac1d53a17204",
+		"93cf8293-a876-4128-9059-772c8eb986a4"
+	],
+	"authors": [
+		{
+			"id": "60eab7e7-9aa9-4647-83e4-6ce4ec66ae7d",
+			"name": "cake"
+		}
+	],
+	"createdAt": "0001.01.01-00.00.00",
+	"updatedAt": "0001.01.01-00.00.00",
+	"description": "A coop survival train defense gamemode where players upgrade their train and gear and place rails as fast as possible! Difficulty scales by player count\r\n\r\nIt's like a first person version of Unrailed but with zombies\r\n\r\nRequires the Wilds map. See the accompanying World on the gallery\r\n",
+	"color":
+	{
+		"r": 1,
+		"g": 1,
+		"b": 1,
+		"a": 1
+	},
+	"dependencies": [
+		{
+			"id": "00000000-0000-0000-0000-000000000000",
+			"modId": "base",
+			"name": "",
+			"version": ">=0.4.0",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		},
+		{
+			"id": "ba33f687-20d8-4f04-884c-63abba6b1dab",
+			"modId": "lib_helpers",
+			"name": "",
+			"version": ">=0.4.4",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		}
+	],
+	"gameVersion": "",
+	"aiDisclosure": "Generated"
+}

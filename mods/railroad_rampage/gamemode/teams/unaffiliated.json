@@ -1,0 +1,15 @@
+{
+	"PlayerRespawnTime": 10,
+	"InventoryMode": "InventoryOnly",
+	"bPhysicsDamageMode": false,
+	"bSelfDamageMode": false,
+	"StartingInventory": [],
+	"Rules": [
+		{
+			"Class": "/Script/Brickadia.BRGameModeTeamRule_ControlMode",
+			"Properties": {
+				"ControlMode": "ForceFirstPerson"
+			}
+		}
+	]
+}

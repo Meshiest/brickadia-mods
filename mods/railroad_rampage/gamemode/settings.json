@@ -1,0 +1,14 @@
+{
+	"DestructionPreset": "Custom",
+	"Destruction": {
+		"bExplosionsCarveBricks": true,
+		"bExplosionsDigTerrain": false,
+		"bCrush": false,
+		"FloatingGroups": "BreakOffAsGrids",
+		"bStructuralStress": false,
+		"DestroyedBricks": "Deleted",
+		"bWorldGridDestructible": false
+	},
+	"TeamSwitchPolicy": "NotAllowed",
+	"GameModeName": "Railroad Rampage"
+}
