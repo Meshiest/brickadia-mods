@@ -190,8 +190,11 @@ local ORDER = {
 	"JungleCanyon",
 	"SnowCanyon",
 	"SavannaCanyon",
+	"BlossomCanyon",
 	"AshCanyon",
+	"SwampCanyon",
 	"AutumnCanyon",
+	"OasisCanyon",
 	"CrystalCanyon",
 }
 
@@ -251,6 +254,8 @@ Terrain.registerWorld({
 		},
 		Straw = { Color({ 0xD2AE58 }), Color({ 0xC6A04C }), Color({ 0xDCBC6C }) },
 		Clay = { Color({ 0xB8683C }), Color({ 0xAC5E36 }), Color({ 0xC47646 }) },
+		Peat = { Color({ 0x343E28 }), Color({ 0x2C3624 }), Color({ 0x3E462C }) },
+		Petals = { Color({ 0xE8A8C0 }), Color({ 0xDE98B4 }), Color({ 0xF0BACC }) },
 		Violet = { Color({ 0x4E4468 }), Color({ 0x463C5E }), Color({ 0x584E74 }) },
 		Amethyst = { Color({ 0xA46CE0 }), Color({ 0x9258D0 }), Color({ 0xB886EC }) },
 	},

@@ -63,7 +63,12 @@ const terrain = {
 };
 const db = await Brdb.openOrCreate(out);
 // the ids of the mods that are in the gallery
-const ids = new Map((gallery.dependencies ?? []).map(d => [d.modId, d.id]));
+const ids = new Map(
+	[...(gallery.dependencies ?? []), ...mod.dependencies]
+		.filter(d => !/^[0-]*$/.test(d.id ?? ''))
+		.map(d => [d.modId, d.id])
+);
+ids.set(mod.modId, mod.id);
 const needs = [...mod.dependencies.map(d => dep(d.modId, d.version)), dep(mod.modId, `>=${mod.version}`)];
 const options = {
 	environment: 'Wilds',

@@ -7,7 +7,8 @@ local hi = Text.hi
 
 local Tips = {}
 
-local HEALTH = "Low on health! Pick up first aid that enemies drop, or get it from a Medicine wagon"
+local HEALTH =
+	"Low on health! Pick up first aid that enemies drop, or take some from a Medicine wagon"
 local GOLD = "Get gold for the team by defeating enemies and making progress.\n"
 	.. "Personal upgrades and train upgrades are purchased separately"
 local FLAG = "That's it! If a piece goes the wrong way, use the flag to take it back"
@@ -15,8 +16,8 @@ local FLAG = "That's it! If a piece goes the wrong way, use the flag to take it 
 -- How to lay track, one step after the other.
 local LAYING = {
 	"Hold Place Track, and go to the flag at the end of the track",
-	"Stand where you want the track to go. It bends toward you, not where you look",
-	`When the piece is green, look at it and {Text.CLICK}`,
+	"Look where you want the track to go",
+	`When the piece is green, {Text.CLICK}`,
 }
 
 -- By State.who: who used first aid before, who laid track before, and until when the tips about gold

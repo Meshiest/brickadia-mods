@@ -10,6 +10,7 @@ local Train = require("./train")
 local Ground = require("./ground")
 local Harvest = require("./harvest")
 local Drones = require("./drones")
+local Giants = require("./giants")
 local Mobs = require("./mobs")
 
 local Bombs = {}
@@ -60,6 +61,7 @@ function Bombs.explode(p, level: number)
 	Harvest.blast(p, reach, level >= Tuning.boulderLevel)
 	Mobs.blast(p, reach, Tuning.bombDamage * State.damage() ^ 0.5)
 	Drones.blast(p, reach, Tuning.bombDamage * State.damage() ^ 0.5)
+	Giants.blast(p, reach, Tuning.bombDamage * State.damage() ^ 0.5)
 end
 
 -- playing() says whether a run is on.

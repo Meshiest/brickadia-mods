@@ -41,13 +41,8 @@ end
 
 local J = Enum.DisplayTextJustification
 local STYLES = {
-	-- down the right side, below the kill feed: long chat lines reach the middle of the screen
-	clock = style(0.985, 0.28, 1, 0, 0, 0, 23, J.Right, true),
-	danger = style(0.985, 0.28, 1, 0, 0, 53, 19, J.Right, true),
-	route = style(0.985, 0.28, 1, 0, 0, 99, 15, J.Right, true),
-	-- names on the left of a box, and counts on its right
-	store = style(0.985, 0.62, 0, 1, -196, -8, 15, J.Left, false),
-	counts = style(0.985, 0.62, 1, 1, -12, -8, 15, J.Right, false),
+	-- until there is a run to show
+	travel = style(0.985, 0.28, 1, 0, 0, 0, 20, J.Right, true),
 	hint = style(0.5, 0.62, 0.5, 0, 0, 0, 16, J.Center, false),
 	card = style(0.5, 0.56, 0.5, 0, 0, 0, 16, J.Center, true),
 	-- votes and train stops, below two lines of a toast
@@ -57,11 +52,6 @@ local STYLES = {
 	tool = style(0.985, 0.7, 1, 1, 0, 0, 15, J.Right, true),
 	big = style(0.5, 0.36, 0.5, 0.5, 0, 0, 36, J.Center, true),
 }
-
--- lighter than the rest, so the black skull shows
-pcall(function()
-	STYLES.danger.backgroundColor = ByteColor(150, 160, 172, 190)
-end)
 
 -- A box behind other texts, by its middle and half its size. The background of a text only fits that
 -- text, so this is a tiny clear one with wide sides.
@@ -75,7 +65,49 @@ local function box(ay: number, x: number, y: number, w: number, h: number)
 	end)
 	return s
 end
-STYLES.square_store = box(0.62, -104, -71, 103, 70)
+
+-- The panel down the right side, below the kill feed: names on its left, and what they are on its right.
+-- Each part is a text for each side, by its top edge and size, and most have a column of icons, so that the
+-- names line up. Lines part them.
+local PANEL_TOP, PANEL_WIDE, PANEL_HIGH, PANEL_EDGE = 0.28, 340, 388, 16
+local PARTS = {
+	clock = { y = 10, size = 20 },
+	danger = { y = 48, size = 16 },
+	route = { y = 97, size = 16 },
+	head = { y = 203, size = 16 },
+	store = { y = 232, size = 16 },
+}
+for id, part in PARTS do
+	local left = PANEL_EDGE - PANEL_WIDE
+	local icons = if id == "danger" or id == "head" then 0 else 34
+	STYLES[id] = style(0.985, PANEL_TOP, 0, 0, left + icons, part.y, part.size, J.Left, false)
+	STYLES[id .. "_icon"] =
+		style(0.985, PANEL_TOP, 0.5, 0, left + 12, part.y, part.size, J.Center, false)
+	STYLES[id .. "_right"] =
+		style(0.985, PANEL_TOP, 1, 0, -PANEL_EDGE, part.y, part.size, J.Right, false)
+end
+STYLES.panel = box(PANEL_TOP, -PANEL_WIDE // 2, PANEL_HIGH // 2, PANEL_WIDE // 2, PANEL_HIGH // 2)
+for i, y in { 87, 193 } do
+	local s = box(PANEL_TOP, -PANEL_WIDE // 2, y, PANEL_WIDE // 2 - PANEL_EDGE, 1)
+	pcall(function()
+		s.backgroundColor = ByteColor(255, 255, 255, 50)
+		s.backgroundCornerRadius = 0
+	end)
+	STYLES["panel_line" .. i] = s
+end
+-- black skulls need a light edge to show
+local DARK_SKULLS = style(
+	0.985,
+	PANEL_TOP,
+	0,
+	0,
+	PANEL_EDGE - PANEL_WIDE,
+	PARTS.danger.y,
+	PARTS.danger.size,
+	J.Left,
+	false
+)
+DARK_SKULLS.outlineColor = ByteColor(200, 206, 214, 255)
 
 local function icon(name: string, color: string): string
 	return `<color="{color}"><style="Solid"><icon>{name}</></></>`
@@ -146,10 +178,10 @@ local function pips(level: number, most: number): string
 	)}</>`
 end
 
--- What something costs, and whose gold pays for it: "Train" or "Personal".
+-- What something costs, whose gold pays for it, "Train" or "Personal", and how much of that there is.
 local function goldPrice(cost: number?, gold: number, payer: string): string
 	return if cost
-		then `{price(icon("coins", "#FFB300"), cost, gold >= cost)} <size="16">{payer}</>`
+		then `{price(icon("coins", "#FFB300"), cost, gold >= cost)}\n{payer} gold: {hi(gold)}`
 		else "Highest level"
 end
 
@@ -212,9 +244,13 @@ function Hud.loadCard(w, pack)
 		SIGNS[w.kind] or "train",
 		Train.NAMES[w.kind],
 		`{has("tree", "#C08A55", "wood")}   {has("gem", "#D67E40", "ore")}`,
-		`{has("road", "#CFD8DC", "track")}   {has("crosshairs", "#FF5252", "ammo")}`,
+		`{has("road", "#CFD8DC", "track")}   {has("crosshairs", "#FF5252", "ammo")}   {has(
+			"pills",
+			"#66BB6A",
+			"meds"
+		)}`,
 		if full
-			then "The train has no room for more wood and ore"
+			then "Train is full of wood and ore"
 			elseif pack.wood + pack.ore > 0 then "Load your wood and ore"
 			else "Bring wood and ore to load the train"
 	)
@@ -238,8 +274,8 @@ function Hud.bombCard(w, pack, room: number)
 	)
 end
 
--- The card of a medicine wagon. hurt is whether the player needs first aid.
-function Hud.medicCard(w, pack, hurt: boolean)
+-- The card of a medicine wagon. room is how much first aid the player can take.
+function Hud.medicCard(w, pack, room: number)
 	local n, seconds = Tuning.kitWood, Tuning.kitSeconds[w.load.level + 1]
 	local ready = w.load.kits
 	return card(
@@ -247,8 +283,9 @@ function Hud.medicCard(w, pack, hurt: boolean)
 		"First Aid",
 		`{ready}/{Tuning.kitsMost} ready`,
 		supply(w, icon("tree", "#C08A55"), n),
-		if ready > 0 and hurt
-			then `Use {hi(1)} to get half your health back`
+		if ready > 0 and room == 0
+			then "You can't carry more"
+			elseif ready > 0 then `Take {hi(1)}, and click with it to heal`
 			elseif pack.wood > 0 then "Load your wood"
 			elseif w.load.supply < n then "Bring wood to make some"
 			else `Makes {hi(1)} from {hi(n)} wood every {hi(seconds)} seconds`
@@ -277,7 +314,9 @@ function Hud.mintCard(w, pack)
 		"Mint",
 		`{hi(1)} gold`,
 		supply(w, icon("road", "#CFD8DC"), need),
-		if pack.track > 0 then "Load your track" else `Turns {hi(need)} track into {hi(1)} gold`
+		if pack.track > 0
+			then "Load your track"
+			else `Turns {hi(need)} track into {hi(Tuning.mintGold)} gold`
 	)
 end
 
@@ -399,7 +438,19 @@ function Hud.ammoCard(ore: number)
 		"Ammo Box",
 		`{math.ceil(have)}/{most}`,
 		if math.ceil(have) >= most then "Full" else price(icon("gem", "#D67E40"), 1, ore >= 1),
-		`Stock {hi(Tuning.ammoPerOre)} ammo in train`
+		`Stock {hi(Train.refill("ammo"))} ammo in train`
+	)
+end
+
+-- The card of the meds box. wood is what there is to pay with.
+function Hud.medsCard(wood: number)
+	local have, most = Train.store().meds, Train.capacity("meds")
+	return card(
+		"pills",
+		"Meds",
+		`{math.ceil(have)}/{most}`,
+		if math.ceil(have) >= most then "Full" else price(icon("tree", "#C08A55"), 1, wood >= 1),
+		`Stock {hi(Train.refill("meds"))} meds in train`
 	)
 end
 
@@ -425,57 +476,83 @@ function Hud.trackCard(pack, room: number?)
 	)
 end
 
--- The clock line for a view of the run.
-function Hud.clockText(v): string
+-- What the clock counts down to for a view of the run, after its icon, and the time.
+local function clockText(v): (string, string, string)
 	if v.state == "over" then
-		return `{icon("flag-checkered", "#FFB300")} New run in {Hud.clock(v.restartIn)}`
+		return icon("flag-checkered", "#FFB300"), "New run in", Hud.clock(v.restartIn)
 	elseif v.state == "ready" then
-		return `{icon("train", "#FFEE58")} The train leaves in {Hud.clock(v.departIn)}`
+		return icon("train", "#FFEE58"), "Train leaves in", Hud.clock(v.departIn)
+	elseif v.stop and v.stop.on then
+		return icon("hand", "#FFEE58"), "Train goes on in", Hud.clock(v.stop.left)
 	end
 	local color = if v.runsOutIn < Tuning.alarmSeconds
 		then "#FF5252"
 		elseif v.runsOutIn < Tuning.warnSeconds then "#FFEE58"
 		else "#76FF03"
-	if v.stop and v.stop.on then
-		return `{icon("hand", "#FFEE58")} The train goes on in {Hud.clock(v.stop.left)}`
-	end
-	return `{icon("train", color)} Track runs out in <color="{color}">{Hud.clock(v.runsOutIn)}</>`
+	return icon("train", color), "Track runs out in", `<color="{color}">{Hud.clock(v.runsOutIn)}</>`
 end
 
 -- The skulls' color is how tough the enemies are, and their count is how many are around.
 local DANGER = { "#FFFFFF", "#FFEE58", "#FF9800", "#FF3B30", "#A23BE0", "#000000" }
 local MOST_SKULLS = 6
 
-local function dangerText(v): string
-	local level = State.level() + 1
-	local skull = icon("skull", DANGER[math.min(level, #DANGER)]) .. " "
-	return `{string.rep(skull, math.clamp(1 + v.threat, 1, MOST_SKULLS))} {level}`
-end
-
-local function routeText(v, player): string
-	local coins = icon("coins", "#FFB300")
-	return `{icon("route", "#4FC3F7")} {v.distance}   {icon("tree", "#76FF03")} {v.biome}\n{coins} Train {State.now().gold}   {coins} Personal {State.wallet(
-		tostring(player)
-	)}`
+-- One part of the panel: its icons, its names, and what is on its right.
+local function drawPart(player, id: string, icons: string, names: string, right: string)
+	put(player, id .. "_icon", icons)
+	put(player, id, names)
+	put(player, id .. "_right", right)
 end
 
 local STORE = {
 	{ kind = "wood", name = "Wood", icon = "tree", color = "#C08A55" },
 	{ kind = "ore", name = "Ore", icon = "gem", color = "#D67E40" },
 	{ kind = "track", name = "Track", icon = "road", color = "#ECEFF1" },
-	{ kind = "ammo", name = "Ammo", icon = "crosshairs", color = "#FF5252" },
+	{ kind = "ammo", name = "Ammo", icon = "crosshairs", color = "#FF5252", warns = true },
+	{ kind = "meds", name = "Meds", icon = "pills", color = "#66BB6A", warns = true },
 }
 
-local function drawStore(player)
+local function drawPanel(player, v)
+	put(player, "panel", ".")
+	put(player, "panel_line1", ".")
+	put(player, "panel_line2", ".")
+	drawPart(player, "clock", clockText(v))
+
+	local level = State.level() + 1
+	local color = DANGER[math.min(level, #DANGER)]
+	local skulls = string.rep(icon("skull", color) .. " ", math.clamp(1 + v.threat, 1, MOST_SKULLS))
+	put(player, "danger", skulls, if color == DANGER[#DANGER] then DARK_SKULLS else nil)
+	put(player, "danger_right", `Level {level}`)
+
+	local coins = icon("coins", "#FFB300")
+	-- they are all canyons
+	local land = string.gsub(v.biome or "", " Canyon$", "")
+	drawPart(
+		player,
+		"route",
+		`{icon("route", "#4FC3F7")}\n{coins}\n{coins}`,
+		`{v.distance} tracks\nTrain gold\nPersonal gold`,
+		`{land}\n{State.now().gold}\n{State.wallet(tostring(player))}`
+	)
+
+	put(player, "head", '<color="#B0BEC5">On the train</>')
 	local store = Train.store()
-	local names, counts = { `{icon("train", "#ECEFF1")} On the train` }, {}
+	local icons, names, counts = {}, {}, {}
 	for _, item in STORE do
-		table.insert(names, `{icon(item.icon, item.color)} {item.name}`)
-		table.insert(counts, `{math.ceil(store[item.kind])}/{Train.capacity(item.kind)}`)
+		local n = math.ceil(store[item.kind])
+		local out = if item.warns and n <= 0
+			then " " .. icon("triangle-exclamation", "#FFEE58")
+			else ""
+		table.insert(icons, icon(item.icon, item.color))
+		table.insert(names, item.name .. out)
+		table.insert(counts, `{n}/{Train.capacity(item.kind)}`)
 	end
-	put(player, "square_store", ".")
-	put(player, "store", table.concat(names, "\n"))
-	put(player, "counts", table.concat(counts, "\n"))
+	drawPart(
+		player,
+		"store",
+		table.concat(icons, "\n"),
+		table.concat(names, "\n"),
+		table.concat(counts, "\n")
+	)
 end
 
 -- What a player carries and which tool they have, as a row of icons above the hotbar and the
@@ -518,9 +595,8 @@ local function drawPack(player, character)
 			elseif
 				p.crate
 			then `Carrying: {Assets.LABELS["crate_" .. p.crate]}. Click a wagon to add it, right click to set it down`
-			elseif holdsTrack then "Stand where you want the track to go, and click to place it"
+			elseif holdsTrack then "Aim where the track should go, and click to lay it"
 			elseif p.track > 0 then "Pick the track in your hotbar to place it"
-			elseif not p.tool then `{icon("hammer", "#FFB300")} Take a tool at the crafter`
 			else ""
 	)
 end
@@ -639,12 +715,10 @@ end
 -- or clicking would do now: a line of text, or a card. tip is a longer text for the bottom.
 function Hud.draw(player, character, v, hint: any, tip: string)
 	if v.state == "travel" then
-		return put(player, "clock", `{icon("route", "#4FC3F7")} On the way to the train`)
+		return put(player, "travel", `{icon("route", "#4FC3F7")} On the way to the train`)
 	end
-	put(player, "clock", Hud.clockText(v))
-	put(player, "danger", dangerText(v))
-	put(player, "route", routeText(v, player))
-	drawStore(player)
+	put(player, "travel", "")
+	drawPanel(player, v)
 	drawPack(player, character)
 	local vote, stop = voteText(v.vote), stopText(v.stop)
 	put(player, "vote", stop .. (if stop ~= "" and vote ~= "" then "\n" else "") .. vote)

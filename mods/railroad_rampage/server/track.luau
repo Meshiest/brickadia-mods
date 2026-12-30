@@ -16,9 +16,6 @@ local Track = {}
 local T = Tuning.tileUnits
 local PIECE = Tuning.pieceUnits
 local CLIMB = Tuning.slopeUnits * PIECE / T
-local LAND = Enum.TraceTarget.WorldStatic
--- how close to the next piece someone has to look to lay it
-local AIMED = 80
 local MOUNT_UP = 16
 -- the rails players see: how far they lie from the middle, and how high
 local GAUGE, RAIL_UP = 34, 5
@@ -26,6 +23,10 @@ local GAUGE, RAIL_UP = 34, 5
 local SLEEPER_UP = -4
 -- how far a wagon's origin sits above the ground
 local WAGON_UP = 4
+-- how high above a piece that is shown the name of its player is
+local NAME_UP = 100
+-- how tall a line of names is, and the space between the names of two pieces
+local NAME_LINE, NAME_GAP = 12, 8
 -- half the width the train needs
 local TRAIN = 45
 -- how far from the rails the ground is evened out
@@ -36,12 +37,14 @@ local RM = Component.RailMount
 local WOOD = ByteColor(146, 108, 74, 255)
 local STEEL = ByteColor(150, 156, 164, 255)
 local MARKS = { blood = ByteColor(112, 10, 12, 255), soot = ByteColor(20, 17, 17, 255) }
-local READY, BLOCKED = ByteColor(60, 255, 90, 255), ByteColor(255, 36, 36, 255)
+local READY, BLOCKED = ByteColor(0, 190, 40, 255), ByteColor(210, 0, 0, 255)
 
 local pieces, last, post
-local onPost, onGhost = nil, nil
--- the piece that would be laid next: { turn, why, gap, bricks, pad, rails, color, up }
-local ghost
+local onPost = nil
+-- the next pieces shown, one for each way that players look: { turn, grid, rails, tag, name, color }
+local ghosts = {}
+-- by turn: what laying that piece comes to, as { why, to, gap, at }
+local verdicts = {}
 -- pieces that are gone, and those of them whose ground waits to fall in
 local trimmed, falling = 0, {}
 
@@ -98,26 +101,17 @@ local function joinRails(rails, before)
 	end
 end
 
--- the name shown above the preview: { brick, name, at }
-local sign
-
-local function clearSign()
-	if sign then
-		delete({ sign.brick })
-		sign = nil
+local function clearGhosts()
+	for _, g in ghosts do
+		if g.grid.alive then
+			g.grid:Delete()
+		end
 	end
-end
-
-local function clearGhost()
-	if ghost then
-		delete(ghost.bricks)
-		ghost = nil
-	end
+	ghosts, verdicts = {}, {}
 end
 
 local function removePost()
-	clearGhost()
-	clearSign()
+	clearGhosts()
 	if post then
 		post:Delete()
 		post = nil
@@ -196,11 +190,6 @@ end
 -- Called with the post that marks the end of the line, each time it moves.
 function Track.onPost(fn)
 	onPost = fn
-end
-
--- Called with the bricks of the next piece's preview that can be used, each time it changes.
-function Track.onGhost(fn)
-	onGhost = fn
 end
 
 function Track.length(): number
@@ -325,11 +314,16 @@ end
 -- the turns that are tried to see whether the line can go on from somewhere
 local WAYS = { 0, -45, 45, -22.5, 22.5 }
 
--- Whether a piece that ends at a point leaves no way on: cliffs, boulders, or track block every turn.
+-- Whether a piece that ends at a point leaves no way on: cliffs, boulders, or track block every turn,
+-- or it leads back.
 -- What players can clear or bridge doesn't count.
 local function deadEnd(from: any): boolean
 	for _, turn in WAYS do
-		local curve, free = Curve.new(from, (planned(turn, from))), true
+		local to = planned(turn, from)
+		if Map.back(from.yaw, to.yaw) then
+			continue
+		end
+		local curve, free = Curve.new(from, to), true
 		-- the piece itself evens out the ground around its end
 		for f = 0.4, 1, 0.15 do
 			local x, y, z, yaw = Curve.at(curve, f)
@@ -346,14 +340,15 @@ local function deadEnd(from: any): boolean
 	return true
 end
 
--- Why something of a kind at the end of the line is in the way.
-local function reason(kind: string): string
-	local word = Map.biome(last.node or 1).kit.tree
+-- Why something of a kind is in the way, on route tile n or at the end of the line.
+local function reason(kind: string, n: number?): string
+	local word = Map.biome(n or (last and last.node) or 1).kit.tree
 	if word and (kind == "tree" or kind == "wild") then
 		return `A {word} is in the way. Chop it down`
 	end
 	return REASONS[kind] or "Something is in the way"
 end
+Track.reason = reason
 
 -- Why a piece can't be laid with a turn, or nil if it can, where it would end, and whether a
 -- bridge is all it needs.
@@ -361,6 +356,8 @@ local function check(turn: number): (string?, any, boolean?)
 	local to, ground = planned(turn, last)
 	if not ground and not Map.under(to) then
 		return "There is no ground there", to
+	elseif Map.back(last.yaw, to.yaw) then
+		return "The track can't go back. Turn it the other way", to
 	end
 	local curve, gap = Curve.new(last, to), nil
 	for f = 0.08, 1, 0.115 do
@@ -418,205 +415,153 @@ function Track.stain(p, radius: number, what: string)
 	end
 end
 
-function Track.refusal(turn: number): string?
+-- Why the next piece can't be laid with a turn, or nil if it can, where it would end, and whether a
+-- bridge is all it needs. It looks at the ground again only after a moment.
+function Track.verdict(turn: number): (string?, any, boolean?)
 	if not last then
 		return "There is no line to extend"
 	end
-	return (check(turn))
+	local v = verdicts[turn]
+	if not v or os.clock() - v.at > 0.6 then
+		local why, to, gap = check(turn)
+		v = { why = why, to = to, gap = gap, at = os.clock() }
+		verdicts[turn] = v
+	end
+	return v.why, v.to, v.gap
 end
 
--- Moves the piece shown to another end, up units above it, so that it doesn't flicker. Returns false
--- when a brick can't get there.
-local function moveGhost(to, up: number): boolean
-	local g = ghost
-	if not g or #g.pad == 0 or not g.rails[1] or not g.rails[2] then
-		return false
+-- Puts a rail of a piece shown where the line is at a point.
+local function placeRail(rail, at, side: number)
+	local d, angle = facing(at.yaw, at.pitch)
+	local x, y = across(at.x - last.x, at.y - last.y, at.yaw, side)
+	rail.brick:TryMoveAndReorient(
+		Vector3i(math.round(x), math.round(y), math.round(at.z - last.z)),
+		Assets.orientation(d)
+	)
+	rail.railAngle = angle
+end
+
+-- A new piece to show, from the end of the line. It is an entity of its own, so that it can be in the same
+-- place as another or as something in the way.
+local function makeGhost()
+	local at = Vector3(last.x, last.y, last.z + RAIL_UP)
+	local spawned = Assets.prefab("ghost"):Spawn(Transform(at, Quat.identity))
+	local grid = spawned and spawned.grid
+	if not grid then
+		return nil
 	end
-	local d, angle = facing(to.yaw, to.pitch)
-	local left = {}
-	for _, p in g.pad do
-		local at = Vector3i(to.x + p.x, to.y + p.y, to.z + up + p.z)
-		table.insert(
-			left,
-			{ brick = p.brick, at = at, turn = p.brick.alive and p.brick.orientation }
-		)
-	end
-	for i, side in { -GAUGE, GAUGE } do
-		local x, y = across(to.x, to.y, to.yaw, side)
-		local at = Vector3i(math.round(x), math.round(y), math.round(to.z + RAIL_UP + up))
-		table.insert(left, { brick = g.rails[i].brick, at = at, turn = Assets.orientation(d) })
-	end
-	for _, m in left do
-		if not m.brick.alive then
-			return false
+	grid.frozen = true
+	local g = { grid = grid, rails = {}, tag = nil }
+	for _, b in grid:Bricks() do
+		local rail = RM:Get(b)
+		if rail then
+			table.insert(g.rails, rail)
+		else
+			g.tag = b
 		end
 	end
-	-- one can be in the way of another until that has moved
-	for _ = 1, #left do
-		for i = #left, 1, -1 do
-			local m = left[i]
-			if m.brick:TryMoveAndReorient(m.at, m.turn) then
-				table.remove(left, i)
+	-- the two at the start, and then the two at the end
+	table.sort(g.rails, function(a, b)
+		local p, q = a.brick.position, b.brick.position
+		return if p.x == q.x then p.y < q.y else p.x < q.x
+	end)
+	if #g.rails ~= 4 or not g.tag then
+		grid:Delete()
+		return nil
+	end
+	placeRail(g.rails[1], last, -GAUGE)
+	placeRail(g.rails[2], last, GAUGE)
+	joinRails({ g.rails[3], g.rails[4] }, g.rails)
+	return g
+end
+
+-- How much higher than usual the names over each piece are, by turn: each is above those to its left, so
+-- that they don't cover each other.
+function Track.nameRises(names: { [number]: string }): { [number]: number }
+	local turns, rises, bottom = {}, {}, 0
+	for turn in names do
+		table.insert(turns, turn)
+	end
+	table.sort(turns)
+	for _, turn in turns do
+		local lines = #string.split(names[turn], "\n")
+		-- the text is centered on its brick
+		rises[turn] = bottom + (lines - 1) * NAME_LINE / 2
+		bottom += lines * NAME_LINE + NAME_GAP
+	end
+	return rises
+end
+
+-- Shows the pieces that turns would lay, each with the names of the players who point there: green when it
+-- can be laid, and red when something is in the way.
+function Track.preview(names: { [number]: string })
+	local free, need = {}, {}
+	for turn, name in if last then names else {} do
+		need[turn] = name
+	end
+	local kept = {}
+	for _, g in ghosts do
+		if not g.grid.alive then
+			continue
+		elseif need[g.turn] then
+			g.next, need[g.turn] = need[g.turn], nil
+			table.insert(kept, g)
+		else
+			table.insert(free, g)
+		end
+	end
+	for turn, name in need do
+		-- one that a player turned away moves along, so that it doesn't flicker
+		local best = nil
+		for i, g in free do
+			if not best or math.abs(g.turn - turn) < math.abs(free[best].turn - turn) then
+				best = i
 			end
 		end
-		if #left == 0 then
-			break
+		local g = if best then table.remove(free, best) else makeGhost()
+		if g then
+			g.turn, g.next, g.to = turn, name, nil
+			table.insert(kept, g)
 		end
 	end
-	for _, rail in g.rails do
-		rail.railAngle = angle
+	for _, g in free do
+		g.grid:Delete()
 	end
-	g.up = up
-	return #left == 0
-end
-
--- Makes the piece shown anew, over whatever is in the way, as low as both rails fit.
-local function makeGhost(to, color)
-	clearGhost()
-	ghost = { bricks = {}, pad = {}, rails = {}, color = color }
-	for _, up in { 0, 70, 140, 260 } do
-		local pad = Assets.place("ghost", to.x, to.y, to.z + MOUNT_UP + up)
-		local rails = railsAt(to, up, color)
-		local bricks = pad and pad.bricks or {}
-		local parts = {}
-		for _, b in bricks do
-			local p = b.position
-			table.insert(parts, { brick = b, x = p.x - to.x, y = p.y - to.y, z = p.z - to.z - up })
+	ghosts = kept
+	local rises = Track.nameRises(names)
+	for _, g in ghosts do
+		local why, to = Track.verdict(g.turn)
+		local before = g.to
+		if not before or before.z ~= to.z or before.pitch ~= to.pitch or before.yaw ~= to.yaw then
+			g.to = to
+			placeRail(g.rails[3], to, -GAUGE)
+			placeRail(g.rails[4], to, GAUGE)
+			g.rise = nil
 		end
-		for i = 1, 2 do
-			if rails[i] then
-				table.insert(bricks, rails[i].brick)
+		local rise = rises[g.turn]
+		if g.rise ~= rise then
+			g.rise = rise
+			g.tag:TryMove(
+				Vector3i(to.x - last.x, to.y - last.y, math.round(to.z - last.z) + NAME_UP + rise)
+			)
+		end
+		local color = if why then BLOCKED else READY
+		if g.color ~= color then
+			g.color = color
+			for _, rail in g.rails do
+				rail.brick.color = color
 			end
 		end
-		if (pad and rails[1] and rails[2]) or up == 260 then
-			for _, b in bricks do
-				b.color = color
-				-- players, shots, and the train go through it, but it can still be used
-				b.collision = Enum.BrickCollision.Interaction
-			end
-			for i = 1, 2 do
-				if rails[i] then
-					rails[i].brick.material = Enum.BrickMaterial.Hologram
-					rails[i].brick.materialAlpha = 10
-				end
-			end
-			joinRails(rails, last.rails)
-			ghost.bricks, ghost.pad, ghost.rails, ghost.up = bricks, parts, rails, up
-			if onGhost then
-				onGhost(bricks)
-			end
-			return
-		end
-		delete(bricks)
-	end
-end
-
--- Shows the piece that a turn would lay: green when it can be, and red when something is in
--- the way.
-function Track.preview(turn: number)
-	if not last then
-		return
-	end
-	-- looking at the ground takes a while, and laying does it again
-	local now = os.clock()
-	if ghost and ghost.turn == turn and ghost.from == last and now - ghost.at < 0.6 then
-		return
-	end
-	local why, to, gap = check(turn)
-	if ghost and ghost.turn == turn and ghost.why == why and ghost.from == last then
-		ghost.at = now
-		return
-	end
-	local color = if why then BLOCKED else READY
-	-- one that had to go higher tries to get down again
-	local before = ghost and ghost.up or 0
-	if not moveGhost(to, 0) and not (before > 0 and moveGhost(to, before)) then
-		makeGhost(to, color)
-	end
-	if ghost.color ~= color then
-		ghost.color = color
-		for _, b in ghost.bricks do
-			b.color = color
-		end
-	end
-	ghost.turn, ghost.why, ghost.gap, ghost.to = turn, why, gap, to
-	ghost.from, ghost.at = last, now
-end
-
--- How far a point is from the line between two others, seen from above.
-local function apart(p, a, b): number
-	local dx, dy = b.x - a.x, b.y - a.y
-	local t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / math.max(dx * dx + dy * dy, 1)
-	t = math.clamp(t, 0, 1)
-	return math.sqrt((p.x - a.x - dx * t) ^ 2 + (p.y - a.y - dy * t) ^ 2)
-end
-
--- Whether someone looks at the piece shown or the end of the track, from up to reach away.
-function Track.aimed(eye: Vector3, aim: Vector3, reach: number): boolean
-	if not ghost or not ghost.to or not last then
-		return false
-	end
-	local to, hit = ghost.to, nil
-	for _, target in { LAND, Enum.TraceTarget.Brick } do
-		local h = Game.Raycast(eye, aim, reach, nil, target)
-		if h and (not hit or h.distance < hit.distance) then
-			hit = h
-		end
-	end
-	if hit and apart(hit.position, last, to) < AIMED then
-		return true
-	end
-	-- past it, when it hangs in the air
-	local off = Vector3(to.x, to.y, to.z) - eye
-	local along = off.x * aim.x + off.y * aim.y + off.z * aim.z
-	return along > 0
-		and along < math.min(reach, if hit then hit.distance else reach)
-		and (eye + aim * along):Dist(Vector3(to.x, to.y, to.z)) < AIMED
-end
-
-function Track.hidePreview()
-	clearGhost()
-	clearSign()
-end
-
--- Shows whose track the preview is: a name above it.
-function Track.sign(name: string)
-	if not ghost or not ghost.to then
-		clearSign()
-		return
-	end
-	local to = ghost.to
-	local at = Vector3i(math.round(to.x), math.round(to.y), math.round(to.z + ghost.up + 100))
-	if sign and sign.name == name and sign.at == at and sign.brick.alive then
-		return
-	end
-	if not sign or not sign.brick.alive or (sign.at ~= at and not sign.brick:TryMove(at)) then
-		clearSign()
-		-- over whatever is in the way
-		for up = 0, 120, 40 do
-			local placed = Assets.place("placer", at.x, at.y, at.z + up)
-			if placed and placed.bricks[1] then
-				sign = { brick = placed.bricks[1] }
-				break
-			end
-		end
-	end
-	if sign then
-		sign.at = at
-		if sign.name ~= name then
-			sign.name = name
-			Component.TextDisplay:Get(sign.brick).text = name
+		if g.name ~= g.next then
+			g.name = g.next
+			Component.TextDisplay:Get(g.tag).text = g.name
 		end
 	end
 end
 
--- The turn and the refusal of the piece shown, and whether a bridge is all it needs, or nil
--- when none is.
-function Track.shown(): (number?, string?, boolean?)
-	if ghost then
-		return ghost.turn, ghost.why, ghost.gap
-	end
-	return nil
+-- How many pieces are shown.
+function Track.shown(): number
+	return #ghosts
 end
 
 -- Sleepers under the rails, and posts under those where the ground is lower. A sleeper is a grid

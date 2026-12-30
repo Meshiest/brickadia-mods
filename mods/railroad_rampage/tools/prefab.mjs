@@ -283,6 +283,12 @@ export const decal = (label, size, side) => [
 	},
 ];
 
+// Flat text on top of a brick, to read from behind it: from -x.
+export const top = (label, size) => {
+	const [text] = decal(label, size, 1);
+	return [{ ...text, data: { ...text.data, Face: 4, Rotation: 1 } }];
+};
+
 export const marker = (p, x, y, z, icon, r, g, b) =>
 	p.shape('PB_DefaultMicroBrick', x, y, z, 2, 2, 2, C.black, 0, {
 		visibility: false,

@@ -28,6 +28,7 @@ local Drones = require("./drones")
 local Pace = require("./pace")
 local Spear = require("./spear")
 local Bridge = require("./bridge")
+local Builds = require("./builds")
 local Bombs = require("./bombs")
 local Magnet = require("./magnet")
 local Medic = require("./medic")
@@ -38,6 +39,7 @@ local Stops = require("./stops")
 local Health = require("./health")
 local Hud = require("./hud")
 local Use = require("./use")
+local Giants = require("./giants")
 local Ground = require("./ground")
 local Text = require("./text")
 local Tips = require("./tips")
@@ -84,25 +86,36 @@ local function characters()
 end
 Run.characters = characters
 
+-- The characters that enemies go for.
+local function targets()
+	return Hunt.prey(characters(), Train.riders())
+end
+
 -- by tostring(player): when it last had a living character
 local seenAt = {}
 
--- How many play, which sets how hard the run is. Those in builder mode don't count, and neither do
--- those who watch: they have no character for longer than it takes to respawn.
-local function crewSize(): number
-	local now, n = os.clock(), 0
+-- How many play, which sets how hard the run is. Those in builder mode or in a Passenger
+-- Princess wagon don't count, and neither do those who watch: they have no character for longer than it takes
+-- to respawn. withRiders counts those in the wagon too.
+local function crewSize(withRiders: boolean?): number
+	local now, n, riding = os.clock(), 0, Train.riders()
 	for _, p in Game.Players() do
 		local k, c = tostring(p), p.character
 		if c and c.alive and not c.dead then
 			seenAt[k] = now
 		end
 		local building = p.team and p.team.isBuilder
-		if not building and now - (seenAt[k] or -math.huge) < Tuning.awaySeconds then
+		local rides = c and riding[tostring(c)]
+		if
+			not building
+			and (withRiders or not rides)
+			and now - (seenAt[k] or -math.huge) < Tuning.awaySeconds
+		then
 			n += 1
 		end
 	end
 	for _, c in actors do
-		if c.alive and not c.dead then
+		if c.alive and not c.dead and (withRiders or not riding[tostring(c)]) then
 			n += 1
 		end
 	end
@@ -264,7 +277,8 @@ local function sendToTrain(character)
 	character.velocity = Vector3(0, 0, 0)
 end
 
--- Gives a new character its gun and its player's tool, beside the train.
+-- Gives a new character its gun and its player's tool, or a first one, which it holds, beside the
+-- train.
 local function setUp(character)
 	if character.player then
 		local id = tostring(character.player)
@@ -274,6 +288,7 @@ local function setUp(character)
 	Carry.of(character).ready = true
 	character:ClearInventory()
 	Carry.equip(character)
+	Carry.handTool(character, characters())
 	local had = character.player and fallen[tostring(character.player)]
 	if had then
 		fallen[tostring(character.player)] = nil
@@ -310,30 +325,21 @@ local function load(w, character, kinds): (number, string?)
 	return total, full
 end
 
--- Turns 1 ore into ammo for the train: one that a character carries, or else one of the train's.
-local function fillAmmo(character): (boolean, string?)
-	local store, most = Train.store(), Train.capacity("ammo")
-	if math.ceil(store.ammo) >= most then
-		return false, "The ammo box is full"
-	elseif Carry.take(character, "ore", 1) == 0 then
-		if store.ore < 1 then
-			return false, "Bring ore to fill the ammo box"
+-- Turns 1 ore into ammo for the train, or 1 wood into meds: one that a character carries, or else one of
+-- the train's.
+local function fill(character, kind: string): (boolean, string?)
+	local store, most = Train.store(), Train.capacity(kind)
+	local from = if kind == "meds" then "wood" else "ore"
+	if math.ceil(store[kind]) >= most then
+		return false, `The {kind} box is full`
+	elseif Carry.take(character, from, 1) == 0 then
+		if store[from] < 1 then
+			return false, `Bring {from} to fill the {kind} box`
 		end
-		store.ore -= 1
+		store[from] -= 1
 	end
-	store.ammo = math.min(store.ammo + Tuning.ammoPerOre, most)
+	store[kind] = math.min(store[kind] + Train.refill(kind), most)
 	return true
-end
-
--- Puts down everything that a character carries, to free its arms for a wagon.
-local function putDownAll(character)
-	if Carry.of(character).crate then
-		Run.setDown(character)
-	end
-	local p = character.position
-	for _, item in Carry.empty(character) do
-		Loot.drop(item.kind, item.n, p.x, p.y, p.z, "still", { by = character, load = item.load })
-	end
 end
 
 -- the train can't do without these
@@ -347,7 +353,7 @@ local function takeWagon(w, character)
 	elseif NEEDED[w.kind] and Train.count(w.kind) == 1 then
 		return tell(character, `The train needs at least one {Train.NAMES[w.kind]}`)
 	end
-	putDownAll(character)
+	Run.setDown(character)
 	Carry.giveCrate(character, w.kind, w.load)
 	local at, side = w.grid.position, Loot.beside(w, Train.wagons())
 	for kind, n in Train.remove(w) or {} do
@@ -440,17 +446,11 @@ local function takeTrack(character)
 	)
 end
 
-local function chat(text: string)
-	for _, p in Game.Players() do
-		p:Message(text)
-	end
-end
-
 -- Tells everyone in chat who bought something for the train.
 local function tellBought(character, what: string)
 	local name = character.player and character.player.displayName
 	if name then
-		chat(`{Text.bold(hi(Text.name(name)))} bought {what}`)
+		Helpers.messageAll(`{Text.bold(hi(Helpers.escapeMarkup(name)))} bought {what}`)
 	end
 end
 
@@ -482,7 +482,7 @@ function Run.useWagon(w, part: string, character)
 		return
 	end
 	local pack, at = Carry.of(character), character.position
-	if pack.mounted then
+	if pack.mounted and part ~= "Ammo" then
 		return tell(character, "Get up from the minigun first")
 	elseif pack.crate then
 		return addWagon(w, character)
@@ -541,15 +541,15 @@ function Run.useWagon(w, part: string, character)
 		end
 		Carry.nextGun(character)
 		return Assets.soundFor(character, "pickup")
-	elseif part == "Ammo" then
-		local ok, why = fillAmmo(character)
+	elseif part == "Ammo" or part == "Meds" then
+		local ok, why = fill(character, string.lower(part))
 		if ok then
 			return Assets.sound("place", at)
 		end
 		Assets.soundFor(character, "refuse", 0.7)
 		return tell(character, why)
 	elseif Assets.tools[string.lower(part)] then
-		Carry.setTool(character, string.lower(part))
+		Carry.setTool(character, Carry.offered(pack, string.lower(part)))
 		return Assets.soundFor(character, "pickup")
 	elseif part == "Track" then
 		return takeTrack(character)
@@ -597,7 +597,7 @@ function Run.useWagon(w, part: string, character)
 		Assets.sound("brake", at, 2)
 		local name = character.player and character.player.displayName
 		return say(
-			`{Text.bold(hi(Text.name(name or "Someone")))} pulled the brake. The train is slow for {hi(
+			`{Text.bold(hi(Helpers.escapeMarkup(name or "Someone")))} pulled the brake. The train is slow for {hi(
 				seconds
 			)} seconds`
 		)
@@ -605,8 +605,8 @@ function Run.useWagon(w, part: string, character)
 	if w.kind == "bomb" and Bombs.take(w, character) > 0 then
 		return Assets.takeSoundFor(character, "bomb")
 	end
-	if w.kind == "medic" and Medic.take(w, character) then
-		return
+	if w.kind == "medic" and Medic.take(w, character) > 0 then
+		return Assets.soundFor(character, "pickup")
 	end
 	local needs = Train.SUPPLY[w.kind]
 	local loaded, full = load(w, character, if needs then { needs } else { "wood", "ore" })
@@ -626,7 +626,7 @@ function Run.useWagon(w, part: string, character)
 		return tell(
 			character,
 			if w.load.kits > 0
-				then "You aren't hurt"
+				then FULL
 				elseif w.load.supply < Tuning.kitWood then "First aid needs wood"
 				else "The next first aid isn't ready yet"
 		)
@@ -644,6 +644,9 @@ local function wagonHint(w, part: string, character): any
 	local pack = Carry.of(character)
 	if pack.crate then
 		return `Click to add your wagon behind the {Train.NAMES[w.kind]}`
+	elseif Train.inside(w, character.position) then
+		-- nothing in the way of the view
+		return nil
 	end
 	local u = State.UPGRADES[part]
 	if u then
@@ -658,10 +661,11 @@ local function wagonHint(w, part: string, character): any
 		return Hud.gunCard(State.who(character))
 	elseif part == "Ammo" then
 		return Hud.ammoCard(pack.ore + Train.store().ore)
+	elseif part == "Meds" then
+		return Hud.medsCard(pack.wood + Train.store().wood)
 	elseif Assets.tools[string.lower(part)] then
-		return if pack.tool == string.lower(part) or pack.both
-			then `You have the {string.lower(part)}`
-			else `Take the {string.lower(part)}`
+		local tool = Carry.offered(pack, string.lower(part))
+		return if pack.tool and not pack.both then `Swap to the {tool}` else `Take the {tool}`
 	elseif part == "Track" then
 		return Hud.trackCard(pack, Carry.room(character, "track"))
 	elseif part == "ToWood" or part == "ToOre" then
@@ -686,31 +690,78 @@ local function wagonHint(w, part: string, character): any
 	elseif w.kind == "compactor" then
 		return Hud.compactCard(w, pack)
 	elseif w.kind == "medic" then
-		return Hud.medicCard(w, pack, Medic.hurt(character))
+		return Hud.medicCard(w, pack, Carry.room(character, "kit"))
 	end
 	return Hud.loadCard(w, pack)
 end
 
 -- Laying track ------------------------------------------------------------------------------
 
--- The turn that leads the track toward a character, or nil when it stands at the end of the track
--- or behind it.
-function Run.turnOf(character): number?
+-- By tostring(character): where each player who holds track points the next piece, as { turn, tip }. tip is
+-- the end of the track that it goes on from.
+local pointed = {}
+
+local function underway(): boolean
+	return run.state == "going" or run.state == "ready"
+end
+
+local function holdsTrack(character): boolean
+	local held = character.heldItem and character.heldItem.type
+	return held ~= nil and Assets.spearKind(held) == "track" and Carry.of(character).track > 0
+end
+
+-- Whether a character is close enough to the end of the track to lay the next piece.
+local function atTip(character): boolean
 	local p, tip = character.position, Track.last()
-	if (p.x - tip.x) ^ 2 + (p.y - tip.y) ^ 2 < 70 ^ 2 then
+	return tip ~= nil and (p.x - tip.x) ^ 2 + (p.y - tip.y) ^ 2 < Tuning.layUnits ^ 2
+end
+
+-- Whether a character looks at another player, within a distance.
+local function facesPlayer(character, eye: Vector3, aim: Vector3, far: number): boolean
+	for _, c in characters() do
+		local off = c.position - eye
+		local along = off.x * aim.x + off.y * aim.y + off.z * aim.z
+		if c ~= character and along > 0 and along < far and (off - aim * along):Len() < 35 then
+			return true
+		end
+	end
+	return false
+end
+
+-- The turn that leads the track to where a character looks. nil when it looks behind the end of the track,
+-- or at a wagon or another player, who a click throws track to.
+function Run.turnOf(character): number?
+	local eye, aim, tip = character.eyePosition, character.aimDirection, Track.last()
+	if not tip then
 		return nil
 	end
-	return Track.toward(p.x, p.y, run.turn)
+	local hit = nil
+	for _, target in { Enum.TraceTarget.WorldStatic, Enum.TraceTarget.Brick } do
+		local h = Game.Raycast(eye, aim, Tuning.lookUnits, nil, target)
+		if h and (not hit or h.distance < hit.distance) then
+			hit = h
+		end
+	end
+	if
+		(hit and hit.brick and Train.withBrick(hit.brick))
+		or facesPlayer(character, eye, aim, if hit then hit.distance else Tuning.lookUnits)
+	then
+		return nil
+	end
+	local at = if hit then hit.position else eye + aim * Tuning.lookUnits
+	local before = pointed[tostring(character)]
+	local turn = if before and before.tip == tip then before.turn else nil
+	-- right at the end of the track, each small move would turn it a lot
+	if (at.x - tip.x) ^ 2 + (at.y - tip.y) ^ 2 < 70 ^ 2 then
+		return turn or 0
+	end
+	return Track.toward(at.x, at.y, turn)
 end
 
 -- how long after laying track the flag does nothing, so that using both in a row by mistake doesn't
 -- take the new piece back
 local FLAG_REST = 0.6
 local laidAt = 0
-
-local function underway(): boolean
-	return run.state == "going" or run.state == "ready"
-end
 
 local function answer(character, ok: boolean, why: string?, laid: boolean?): boolean
 	if ok and laid then
@@ -724,16 +775,19 @@ local function answer(character, ok: boolean, why: string?, laid: boolean?): boo
 	return ok
 end
 
--- What using the preview does: lays the piece it shows.
+-- What a click with track in hand does at the end of the track: lays the piece the player sees.
 function Run.layNext(character, turn: number?): boolean
-	if not underway() then
+	local seen = pointed[tostring(character)]
+	-- somebody else was faster, and the piece the player saw is gone
+	if not underway() or (seen and seen.tip ~= Track.last()) then
 		return false
 	elseif Carry.of(character).track == 0 then
 		return answer(character, false, "Bring track from the crafter")
 	end
-	local ok, why = Track.lay(turn or Track.shown() or 0)
+	local ok, why = Track.lay(turn or (if seen then seen.turn else Run.turnOf(character)) or 0)
 	if ok then
 		laidAt = os.clock()
+		State.lay(1)
 		Tips.laid(State.who(character))
 		-- a moment later, so the click that lays the last one doesn't fire the gun
 		Carry.take(character, "track", 1, 0.35)
@@ -759,6 +813,7 @@ function Run.takeLast(character): boolean
 	end
 	local ok, reason = Track.takeBack(Train.at())
 	if ok then
+		State.lay(-1)
 		Carry.give(character, "track", 1)
 	end
 	return answer(character, ok, reason)
@@ -768,33 +823,16 @@ local function flagHint(character): string?
 	return if underway() then keepsLast(character) or "Take the last piece of track back" else nil
 end
 
--- Whether a click with track in hand lays it: when the player looks at the place for it.
+-- Whether a click with track in hand lays it.
 local function lays(character): boolean
 	return underway()
-		and Carry.of(character).track > 0
-		and Track.aimed(character.eyePosition, character.aimDirection, Tuning.layUnits)
-end
-
--- How much a character is at work on the next piece: 3 when it has track in hand and looks at the place
--- for it, 2 with track in hand, 1 with some in its pack, and 0 without or too far away.
-local function atWork(character, tip): number
-	local p, held = character.position, character.heldItem and character.heldItem.type
-	if
-		Carry.of(character).track == 0
-		-- it would be in the way of where the bridge goes
-		or held == Assets.claws
-		or (p.x - tip.x) ^ 2 + (p.y - tip.y) ^ 2 > Tuning.layUnits ^ 2
-	then
-		return 0
-	end
-	if not held or Assets.spearKind(held) ~= "track" then
-		return 1
-	end
-	return if lays(character) then 3 else 2
+		and holdsTrack(character)
+		and atTip(character)
+		and Run.turnOf(character) ~= nil
 end
 
 -- Which step of laying track a character is at, for the guide: 1 to take it to the end of the track, 2 to
--- stand where it should go, and 3 to click. nil when it needs no guide now.
+-- look where it should go, and 3 to click. nil when it needs no guide now.
 local function layStep(character): number?
 	if
 		not underway()
@@ -803,52 +841,37 @@ local function layStep(character): number?
 		or (character.heldItem and character.heldItem.type == Assets.claws)
 	then
 		return nil
+	elseif not holdsTrack(character) or not atTip(character) then
+		return 1
 	end
-	local tip = Track.last()
-	local work = if tip then atWork(character, tip) else 0
-	local _, why = Track.shown()
-	return if work < 2 then 1 elseif work == 2 or why then 2 else 3
+	local seen = pointed[tostring(character)]
+	return if seen and not Track.verdict(seen.turn) then 3 else 2
 end
 
--- Shows the next piece, which bends toward one of the players: the one most at work on it. That one
--- keeps it until another is more so, and the closest gets it when nobody had it.
-local function showNext(list)
-	local tip = Track.last()
-	if run.tip ~= tip then
-		run.tip, run.turn = tip, 0
-	end
-	local layer, most, near = nil, 0, math.huge
-	for _, c in tip and list or {} do
-		local n = atWork(c, tip)
-		local d = if c == run.layer
-			then -1
-			else math.sqrt((c.position.x - tip.x) ^ 2 + (c.position.y - tip.y) ^ 2)
-		if n > most or (n > 0 and n == most and d < near) then
-			layer, most, near = c, n, d
-		end
-	end
-	run.layer = layer
-	if layer then
-		run.turn = Run.turnOf(layer) or run.turn
-		Track.preview(run.turn)
-		local name = layer.player and layer.player.displayName
-		Track.sign(`<icon>road</> {if name then Text.name(name) else "Track"}`)
-	else
-		Track.hidePreview()
-	end
-end
-
--- Tells the game of each player with track in hand what a click does.
-local function markLaying()
+-- Shows each player with track in hand the piece that a click lays, which goes where the player looks, and
+-- tells the game that a click lays it.
+local function showNext()
+	local tip, now, names = Track.last(), {}, {}
 	for _, c in characters() do
 		local held = c.heldItem and c.heldItem.type
-		if held and Assets.spearKind(held) == "track" then
-			local now = if lays(c) then 1 else 0
-			if c:GetResource(Assets.atTrack) ~= now then
-				c:SetResource(Assets.atTrack, now)
-			end
+		if not held or Assets.spearKind(held) ~= "track" then
+			continue
+		end
+		local turn = if underway() and holdsTrack(c) and atTip(c) then Run.turnOf(c) else nil
+		if turn then
+			now[tostring(c)] = { turn = turn, tip = tip }
+			local name = c.player and Helpers.escapeMarkup(c.player.displayName) or "Track"
+			local line = `<icon>road</> {name}`
+			-- players who point the same way share the piece
+			names[turn] = if names[turn] then `{names[turn]}\n{line}` else line
+		end
+		local at = if turn then 1 else 0
+		if c:GetResource(Assets.atTrack) ~= at then
+			c:SetResource(Assets.atTrack, at)
 		end
 	end
+	pointed = now
+	Track.preview(names)
 end
 
 -- by tostring(character): when it last fired, and when it last used a hatch with a gun
@@ -896,21 +919,23 @@ local function pickWithGun(character)
 	end
 end
 
+-- What a player who looks at the next piece of track reads, or nil for somebody who doesn't.
 local function layHint(character): string?
-	local turn, why, gap = Track.shown()
-	if gap then
-		return `{why}. Bring wood or ore, and hold {hi("Place Bridge")}`
-	elseif Carry.of(character).track == 0 then
-		return "Bring track here to lay it"
+	local seen = pointed[tostring(character)]
+	if not seen then
+		return nil
 	end
-	turn = turn or 0
-	local held = character.heldItem and character.heldItem.type
-	local how = if held and Assets.spearKind(held) == "track" then "Click to lay" else "Lay"
-	return why
-		or `{how} track {if turn == 0
-			then "straight ahead"
-			elseif turn > 0 then "to the right"
-			else "to the left"}`
+	local why, _, gap = Track.verdict(seen.turn)
+	if gap then
+		local pack = Carry.of(character)
+		return `{why}. `
+			.. (
+				if pack.wood + pack.ore > 0
+					then `Switch to the {hi("claws")} in the last slot of your inventory to build a bridge`
+					else "Bring wood or ore to build a bridge"
+			)
+	end
+	return why or "Click to place track"
 end
 
 -- Loot --------------------------------------------------------------------------------------
@@ -920,10 +945,16 @@ local function takeLoot(kind: string, n: number, character, load: any?): number
 		State.earn(n)
 		Assets.soundFor(character, "bell", 0.8, 1.3)
 		return n
+	elseif kind == "health" and load and load.carried then
+		local got = Carry.give(character, "kit", n)
+		if got > 0 then
+			Assets.soundFor(character, "pickup")
+		end
+		return got
 	elseif kind == "health" then
 		return if Medic.heal(character) then n else 0
 	elseif string.sub(kind, 1, 6) == "crate_" then
-		putDownAll(character)
+		Run.setDown(character)
 		Carry.giveCrate(character, string.sub(kind, 7), load)
 		Assets.takeSoundFor(character, kind)
 		return 1
@@ -946,7 +977,9 @@ local function findBlueprint(): boolean
 	local name = Text.bold(hi(Guns.GUNS[kind].name))
 	Assets.sound("bell")
 	say(`You found a blueprint: {name}! Pick it at the gun rack of the Storage wagon`)
-	chat(`The {name} is unlocked for everyone. Pick it at the gun rack of the Storage wagon`)
+	Helpers.messageAll(
+		`The {name} is unlocked for everyone. Pick it at the gun rack of the Storage wagon`
+	)
 	return true
 end
 
@@ -958,7 +991,7 @@ local function openChest(tile, character)
 	Map.clearTile(tile)
 	Assets.sound("arrive", Vector3(x, y, Map.top(tile)), 0.7)
 	local rng = run.rng
-	Loot.drop("gold", rng:int(2, 3), x, y, nil, "hop")
+	Loot.drop("gold", State.coins(rng:int(2, 3)), x, y, nil, "hop")
 	if State.now().tiles >= run.blueprintAt and findBlueprint() then
 		run.blueprintAt = State.now().tiles + Tuning.blueprintEvery
 		return
@@ -1001,6 +1034,7 @@ local function clearSaved()
 		end
 	end
 	if n > 0 then
+		Night.expectLeftovers()
 		log(`cleared {n} pieces of an earlier run`)
 	end
 end
@@ -1010,6 +1044,7 @@ function Run.stop()
 	run = { state = "idle" }
 	showFeed()
 	Mobs.clear()
+	Giants.clear()
 	Drones.clear()
 	Loot.sweep(true)
 	Gunner.clear()
@@ -1018,10 +1053,12 @@ function Run.stop()
 	Train.reset()
 	Track.clear()
 	Map.clear()
+	Builds.clear()
 	Use.clear()
 	Harvest.clear()
 	Spear.clear()
 	Bridge.clear()
+	Night.clear()
 	Pace.clear(characters())
 	Health.clear(characters())
 	for _, p in Game.Players() do
@@ -1038,7 +1075,7 @@ function Run.start(seed: number?)
 		log("can't start: this world has no voxel terrain")
 		if not warned then
 			warned = true
-			chat(
+			Helpers.messageAll(
 				"Railroad Rampage needs a world with voxel terrain. Add some in Terrain Settings, and pick Railroad Canyons under Set From Mod"
 			)
 		end
@@ -1084,6 +1121,7 @@ local function depart(): boolean
 		end
 	end
 	run.state = "ready"
+	Ground.allowMarks()
 	run.departAt = os.clock() + Tuning.startSeconds
 	Train.reset(
 		{ "engine", "crafter", "storage" },
@@ -1162,9 +1200,24 @@ local function finish()
 	)
 	Train.blowUp()
 	Mobs.clear()
+	Giants.clear()
 	Drones.clear()
 	Assets.sound("over")
 	log(`run over: distance {State.now().tiles}`)
+end
+
+-- Whether the route or a player is so close to a place that it can't change behind their backs.
+local function busy(p, radius: number): boolean
+	local reach = radius + Tuning.mendUnits
+	if Map.near(p, reach) then
+		return true
+	end
+	for _, c in characters() do
+		if c.position:Dist(p) < reach then
+			return true
+		end
+	end
+	return false
 end
 
 -- Makes the world ahead and takes it away behind.
@@ -1172,16 +1225,11 @@ local function moveWorld()
 	local node = Track.node(Train.at())
 	State.now().tiles =
 		math.max(State.now().tiles, math.floor((Train.at() - run.startAt) / (T / 10)))
-	local cost = State.trackCost()
-	if State.now().tiles >= Tuning.trackCostTiles and cost > (run.trackCost or 0) then
-		run.trackCost = cost
-		say(`Track takes {hi(cost)} wood and {hi(cost)} ore now`)
-	end
 	if State.now().tiles >= run.payAt then
 		run.payAt += Tuning.payTiles
-		local n = State.dearest()
+		local n = State.coins(State.dearest())
 		State.earn(n)
-		say(`{hi(State.now().tiles)} tracks! The train earned {hi(n)} gold`)
+		say(`{hi(n)} gold earned for reaching {hi(State.now().tiles)} tracks`)
 	end
 	local tip = Track.nextTile() or Track.beyond()
 	if tip then
@@ -1195,11 +1243,18 @@ local function moveWorld()
 		scout = math.max(scout, Map.nodeAt(p.x, p.y, front))
 	end
 	Map.extend(math.min(scout, front + Tuning.scoutTiles) + Tuning.tilesAhead, Tuning.tilesAtOnce)
-	-- behind the train stays enough for all the wagons that can still be added
-	local more = (Tuning.maxWagons - #Train.wagons()) * Tuning.wagonSpacing
+	-- behind the train stays enough for the next few wagons
+	local more = math.min(Tuning.maxWagons - #Train.wagons(), Tuning.spareWagons)
+		* Tuning.wagonSpacing
 	Track.trim(Train.tail() - math.max(more, T / 10) - 2 * T / 10)
 	Map.dropBefore(math.min(node - Tuning.tilesBehind, Track.firstNode()))
 	Loot.sweep()
+	local now = os.clock()
+	if now > (run.mendAt or 0) then
+		run.mendAt = now + Tuning.mendSeconds
+		Ground.mend(busy)
+		Builds.sweep(busy)
+	end
 end
 
 -- Ticks -------------------------------------------------------------------------------------
@@ -1262,7 +1317,7 @@ local function noticeStop(): number?
 	if not gap then
 		return nil
 	end
-	local left = math.max(gap, 0) / math.max(State.trainSpeed() * Works.pace(), 0.01)
+	local left = Works.secondsFor(gap, 0)
 	if left > Tuning.stopNoticeSeconds and not run.noticed then
 		return nil
 	end
@@ -1292,8 +1347,8 @@ function Run.skipStop(character)
 	local votes, needed = Stops.count(voters())
 	if votes == 1 and needed > 1 then
 		local name = character.player and character.player.displayName
-		chat(
-			`{Text.bold(hi(Text.name(name or "Someone")))} wants to skip the train stop. `
+		Helpers.messageAll(
+			`{Text.bold(hi(Helpers.escapeMarkup(name or "Someone")))} wants to skip the train stop. `
 				.. "Vote with the green potion in your hotbar"
 		)
 	end
@@ -1314,7 +1369,7 @@ function Run.tick()
 		if now >= run.restartAt then
 			if #characters() > 0 then
 				Run.start()
-			elseif crewSize() == 0 then
+			elseif crewSize(true) == 0 then
 				Run.stop()
 			end
 			-- or else it waits for those who come back to life
@@ -1346,7 +1401,9 @@ function Run.tick()
 			Assets.sound("brake", Train.position(), 2)
 		end
 		run.braking = braking
-		Train.setSpeed(math.min(State.trainSpeed() * Works.pace(), math.max(gap * 4, 0.5)))
+		Train.setSpeed(
+			math.min(State.trainSpeed() * Works.pace(), math.max(gap * 4, 0.5)) * Giants.pace()
+		)
 	end
 	Pace.step(characters())
 	Train.step()
@@ -1360,6 +1417,29 @@ function Run.tick()
 	end
 end
 
+-- The enemies that come one by one. more is for the track that lies ready, and share how many of them start at
+-- the end of the track.
+local function trickle(now: number, more: number, front: number, node: number, share: number)
+	if now > run.mobAt then
+		run.mobAt = now
+			+ Tuning.mobEverySeconds
+				/ (1 + more)
+				* 0.9 ^ State.level()
+				* (0.7 + run.rng:next() * 0.6)
+				/ State.forCrew(Tuning.crewMobs)
+				/ State.tough()
+		local limit = math.min(Tuning.mobLimit, 3 + State.level())
+			* State.forCrew(Tuning.crewMobs)
+			* State.tough()
+			* (1 + more)
+		-- the horde doesn't keep the others away
+		if Mobs.count() - Mobs.horde() < limit and Mobs.load() < State.mostMobs() then
+			local at = if run.rng:next() < share then front else node
+			Mobs.spawnNear(at)
+		end
+	end
+end
+
 local function spawnMobs(now: number)
 	if not State.rule().mobs or #characters() == 0 then
 		return
@@ -1368,8 +1448,21 @@ local function spawnMobs(now: number)
 	if State.now().tiles >= run.bossAt and now > (run.bossTryAt or 0) then
 		-- again soon when there is no room for it
 		run.bossTryAt = now + 1
-		if Mobs.spawnNear(node + 4, "boss") then
+		-- a giant that nobody beats doesn't keep the Railbreakers away
+		local giant = run.bossAt % (Tuning.bossTiles * Tuning.giantEvery) == 0
+			and not Giants.on()
+			and Giants.fit()
+			and (run.giantTries or 0) < 20
+		if giant then
+			run.giantTries = (run.giantTries or 0) + 1
+			-- the Baron needs no land up on the edge
+			if Giants.come(if run.giantTries > 10 then "baron" else nil) then
+				run.bossAt += Tuning.bossTiles
+				run.giantTries = 0
+			end
+		elseif Mobs.spawnNear(node + 4, "boss") then
 			run.bossAt += Tuning.bossTiles
+			run.giantTries = 0
 			Assets.sound("over", nil, 1, 0.6)
 			say("A Railbreaker is coming!")
 		end
@@ -1392,17 +1485,23 @@ local function spawnMobs(now: number)
 		elseif wave.brute > 0 then "brute"
 		else nil
 	-- one at a time, so that they don't all have to be made at once
-	if kind and Mobs.spawnNear(node, kind, run.rng:next() < Tuning.edgeChance) then
+	local comes = if kind == "zombie" then Mobs.packKind(node) else kind
+	if comes and Mobs.spawnNear(node, comes) then
 		wave[kind] -= 1
 	end
 	if not run.open and State.now().tiles < State.firstMobTile() then
 		return
 	end
 	State.ease(now)
-	Hunt.step(characters(), now)
+	Hunt.step(targets(), now)
 	local more = State.spare(Train.left())
 	local front = Track.node(Track.length())
 	local share = Tuning.frontShare + (Tuning.frontMost - Tuning.frontShare) * more
+	if Giants.on() then
+		-- hardly anybody else comes while a giant is there
+		trickle(now, more, front, node, share)
+		return
+	end
 	if now > run.packAt then
 		run.packAt = now + State.packSeconds(run.rng:next()) / (1 + more)
 		local ahead = run.rng:next() < share
@@ -1423,19 +1522,26 @@ local function spawnMobs(now: number)
 		run.nestAt = now + Tuning.nestSeconds * (0.7 + run.rng:next() * 0.6) / ((1 + more) * nests)
 		local most = math.min(State.level() // 2, math.ceil(Tuning.nestsMost * State.tough()))
 		if Mobs.count("gunner") < most then
-			Mobs.nest(front)
+			Mobs.nest(front, "gunner")
 		end
 	end
 	local level = State.level()
 	local snipers = if level >= Mobs.KINDS.sniper.level then Mobs.share(node, "sniper") else 0
-	local rockets = if level >= Mobs.KINDS.rocketeer.level then Mobs.share(node, "rocketeer") else 0
-	local perches = snipers + rockets
+	if snipers > 0 and now > (run.snipeAt or 0) then
+		run.snipeAt = now
+			+ Tuning.snipeSeconds * (0.7 + run.rng:next() * 0.6) / (State.crowd() * snipers)
+		local most = math.clamp(level // 3, 1, Tuning.snipersMost) * State.crowd()
+		if Mobs.count("sniper") < most then
+			Mobs.nest(front, "sniper")
+		end
+	end
+	local perches = if level >= Mobs.KINDS.rocketeer.level then Mobs.share(node, "rocketeer") else 0
 	if perches > 0 and now > (run.perchAt or 0) then
 		run.perchAt = now
 			+ Tuning.perchSeconds * (0.7 + run.rng:next() * 0.6) / (State.crowd() * perches)
 		local most = math.min(level // 3, Tuning.perchesMost) * State.crowd()
 		if Mobs.perched() < most then
-			Mobs.perch(node, if run.rng:next() * perches < rockets then "rocketeer" else "sniper")
+			Mobs.perch(node, "rocketeer")
 		end
 	end
 	local drones = Mobs.share(node, "drone")
@@ -1450,33 +1556,21 @@ local function spawnMobs(now: number)
 		run.steadyAt = now + Tuning.steadySeconds / State.crowd()
 		Mobs.trickle(if run.rng:next() < share then front else node)
 	end
-	if now > run.mobAt then
-		run.mobAt = now
-			+ Tuning.mobEverySeconds
-				/ (1 + more)
-				* 0.9 ^ State.level()
-				* (0.7 + run.rng:next() * 0.6)
-				/ State.forCrew(Tuning.crewMobs)
-				/ State.tough()
-		local limit = math.min(Tuning.mobLimit, 3 + State.level())
-			* State.forCrew(Tuning.crewMobs)
-			* State.tough()
-			* (1 + more)
-		-- the horde doesn't keep the others away
-		if Mobs.count() - Mobs.horde() < limit and Mobs.load() < State.mostMobs() then
-			local at = if run.rng:next() < share then front else node
-			Mobs.spawnNear(at, nil, run.rng:next() < Tuning.edgeChance)
-		end
-	end
+	trickle(now, more, front, node, share)
 end
 
 function Run.view()
+	-- a giant's bar comes first, since there is only room for some of them
+	local bosses = Giants.bars()
+	for _, boss in Mobs.bosses() do
+		table.insert(bosses, boss)
+	end
 	local v = {
 		state = run.state,
 		distance = State.now().tiles,
 		runsOutIn = 0,
-		threat = Mobs.threat(),
-		bosses = Mobs.bosses(),
+		threat = Mobs.threat() + (if Giants.on() then 3 else 0),
+		bosses = bosses,
 		target = Mobs.target,
 	}
 	if run.state == "idle" or run.state == "travel" then
@@ -1487,7 +1581,7 @@ function Run.view()
 	v.departIn = (run.departAt or 0) - os.clock()
 	v.biome = Map.biome(Track.node(Train.at())).label
 	v.vote = if run.state ~= "over" then Shop.view() else nil
-	v.runsOutIn = Train.left() / math.max(State.trainSpeed(), 0.01) + Stops.left(os.clock())
+	v.runsOutIn = Works.secondsFor(Train.left(), Stops.left(os.clock()))
 	if run.state == "going" and Stops.on() then
 		local votes, needed = Stops.count(voters())
 		v.stop = { on = true, left = Stops.left(os.clock()), votes = votes, needed = needed }
@@ -1521,6 +1615,28 @@ local function warn(v)
 	run.warned = stage
 end
 
+-- Slowly heals the players close to the train with its meds.
+local function mend(list, now: number)
+	local store = Train.store()
+	for _, c in list do
+		local missing = if c.alive and not c.dead then c.maxHealth - c.health else 0
+		if missing <= 0 then
+			continue
+		end
+		local _, d = Train.nearest(c.position)
+		if d >= Tuning.mendNear then
+			continue
+		elseif store.meds > 0 then
+			local n = math.min(c.maxHealth * Tuning.mendShare * SLOW, missing, store.meds)
+			c:Heal(n)
+			store.meds -= n
+		elseif now > (run.noMedsAt or 0) then
+			run.noMedsAt = now + 60
+			say("The train is out of meds, buy more at the Storage wagon")
+		end
+	end
+end
+
 -- Refills the guns of the players close to the train from its stockpile.
 local function refill(list, now: number)
 	local store = Train.store()
@@ -1535,7 +1651,7 @@ local function refill(list, now: number)
 				end
 			elseif now > (run.noAmmoAt or 0) then
 				run.noAmmoAt = now + 60
-				say("The train is out of ammo. Buy more with ore at the Storage wagon")
+				say("The train is out of ammo, buy more at the Storage wagon")
 			end
 		end
 	end
@@ -1565,11 +1681,11 @@ local function showBridges()
 end
 
 function Run.slow()
-	Night.step(os.clock())
 	if run.state == "idle" then
 		return
 	end
 	local now = os.clock()
+	Night.step(now)
 	local list = characters()
 	for _, c in list do
 		if c.player and not Carry.of(c).ready then
@@ -1578,13 +1694,21 @@ function Run.slow()
 			sendToTrain(c)
 		end
 	end
+	local before = State.playing()
 	State.setCrew(crewSize())
+	Train.shareOut(before)
 	for _, c in list do
-		-- someone alone gets both tools
-		if c.player and Carry.of(c).ready and Carry.setBoth(c, State.crew() == 1) then
+		-- in a small crew, everyone has both tools
+		if
+			c.player
+			and Carry.of(c).ready
+			and Carry.setBoth(c, State.playing() <= Tuning.bothToolsMost)
+		then
 			tell(
 				c,
-				`You aren't alone any more, so you keep the {hi(Carry.of(c).tool)}. Swap it at the crafter`
+				`There are more players now, so everyone has one tool. You keep the {hi(
+					Carry.of(c).tool
+				)}. Swap it at the Crafter`
 			)
 		end
 	end
@@ -1610,10 +1734,10 @@ function Run.slow()
 	if run.state == "going" or run.state == "ready" then
 		moveWorld()
 		Train.showTrack()
-		showNext(list)
-		local walking = {}
+		-- somebody in a seat sits still, close to the bricks around it, and isn't caught
+		local walking, riding = {}, Train.riders()
 		for _, c in list do
-			if roams(c) then
+			if roams(c) or riding[tostring(c)] then
 				Pocket.forget(c)
 			else
 				table.insert(walking, c)
@@ -1623,6 +1747,7 @@ function Run.slow()
 		Stuck.step(walking)
 		Pocket.step(walking, sendToTrain)
 		refill(list, now)
+		mend(list, now)
 		Loot.touch(list)
 		Magnet.pull()
 		Shop.step(now)
@@ -1647,10 +1772,7 @@ function Run.slow()
 			)
 			local entry = hit and Use.of(hit.brick)
 			hint = entry and entry.hint and entry.hint(c)
-			if not hint and c:GetResource(Assets.atTrack) > 0 then
-				local held = c.heldItem and c.heldItem.type
-				hint = if held and Assets.spearKind(held) == "track" then layHint(c) else nil
-			end
+			hint = hint or layHint(c)
 			if not hint and c.heldItem and c.heldItem.type == Assets.vote then
 				hint = Hud.shopCard(Shop.about(c))
 			elseif not hint and c.heldItem and c.heldItem.type == Assets.skip then
@@ -1663,7 +1785,15 @@ function Run.slow()
 	end
 end
 
+-- Runs fn every so many seconds. One that fails keeps going, and doesn't fill the log.
+local function every(seconds: number, fn: () -> ())
+	Helpers.ticker(fn, { every = seconds }):start()
+end
+
 function Run.hook()
+	Builds.hook()
+	-- a run ends when the scripts load again, and its sounds with it
+	Night.clear()
 	Harvest.start(tell)
 	Spear.start({
 		players = characters,
@@ -1714,6 +1844,13 @@ function Run.hook()
 			Run.setDown(e.character)
 		end
 	end)
+	Weapon.Triggered:Where({ event = "UseKit" }):Observe(function(e)
+		local c = e.character
+		if c and c.alive and not c.dead and not Medic.use(c) and Carry.of(c).kit > 0 then
+			Assets.soundFor(c, "refuse", 0.7)
+			tell(c, "You aren't hurt")
+		end
+	end)
 	Weapon.Triggered:Where({ event = "SkipStop" }):Observe(function(e)
 		if e.character and e.character.alive then
 			Run.skipStop(e.character)
@@ -1725,7 +1862,7 @@ function Run.hook()
 		end
 	end)
 	Weapon.Triggered:Where({ event = "PickWagon" }):Observe(function(e)
-		if e.character and e.character.alive and run.state ~= "over" then
+		if e.character and e.character.alive and (run.state == "ready" or run.state == "going") then
 			Shop.pick(e.character)
 		end
 	end)
@@ -1734,7 +1871,7 @@ function Run.hook()
 		rng = Rng.new(os.time() + 1),
 		say = say,
 		tell = tell,
-		chat = chat,
+		chat = Helpers.messageAll,
 		drop = function(kind)
 			local wagons = Train.wagons()
 			local w = wagons[#wagons]
@@ -1746,17 +1883,24 @@ function Run.hook()
 			Loot.drop("crate_" .. kind, 1, at.x, at.y, at.z)
 		end,
 	})
-	Mobs.handlers({
+	local fighting = {
 		players = characters,
+		targets = targets,
+		-- whether enemies leave somebody alone
+		sparing = function(): boolean
+			return #targets() < #characters()
+		end,
 		rng = Rng.new(os.time()),
 		say = say,
 		blueprint = findBlueprint,
 		-- what the guns of everyone who plays do in a second, with a guess for those who are down, and how
 		-- many players that is
 		firepower = function(): (number, number)
-			local sum, n, away = 0, 0, 0
+			local sum, n, away, riding = 0, 0, 0, Train.riders()
 			for _, c in characters() do
-				if Hunt.away(c) then
+				if riding[tostring(c)] then
+					continue
+				elseif Hunt.away(c) then
 					away += 1
 				else
 					sum += State.firepower(State.who(c))
@@ -1769,6 +1913,8 @@ function Run.hook()
 			local playing = math.max(crewSize() - away, n)
 			return sum / n * playing, playing
 		end,
+		-- how much of the damage to a boss one player can do in a second
+		share = Gunner.share,
 		-- how much more a player's shot does than the game's own gun
 		power = function(weaponType, character)
 			local mounted = Gunner.power(weaponType, character)
@@ -1791,14 +1937,19 @@ function Run.hook()
 					character,
 					if kind == "frost"
 						then "You're freezing! You're slow for a moment"
+						elseif kind == "mud" then "You're covered in mud! You're slow for a moment"
 						else "You're on fire! First aid puts it out"
 				)
 			end
 		end,
-	})
+	}
+	Mobs.handlers(fighting)
 	Mobs.start()
+	Giants.handlers(fighting)
+	Giants.start()
 	Drones.handlers({
 		players = characters,
+		targets = targets,
 		rng = Rng.new(os.time() + 2),
 		power = function(weaponType, character): number
 			local kind, level = Assets.gunOf(weaponType)
@@ -1808,7 +1959,7 @@ function Run.hook()
 	})
 	Drones.start()
 	local flown = os.clock()
-	task.every(0.05, function()
+	every(0.05, function()
 		local now = os.clock()
 		Drones.step(now, math.min(now - flown, 0.2))
 		flown = now
@@ -1830,12 +1981,6 @@ function Run.hook()
 	Track.onPost(function(post)
 		Use.register(post.bricks, { use = Run.takeLast, hint = flagHint })
 	end)
-	local shown = nil
-	Track.onGhost(function(bricks)
-		Use.forget(shown)
-		shown = Use.register(bricks, { use = Run.layNext, hint = layHint })
-	end)
-
 	Character.Interact:Observe(function(e)
 		local entry = Use.of(e.brick)
 		if entry and entry.use and run.state ~= "over" then
@@ -1853,12 +1998,11 @@ function Run.hook()
 			task.defer(Run.setDown, c)
 		end
 	end)
-	-- a wagon that is put away is set down
+	-- a wagon stays in hand until it is placed or set down
 	Item.Unwielded:Where({ itemType = Assets.hold }):Observe(function(e)
 		local c = e.character
 		if c and c.alive and not c.dead and Carry.of(c).crate then
-			-- not when what was in hand before only just went away
-			task.defer(if Carry.justHeld(c) then Carry.hold else Run.setDown, c)
+			task.defer(Carry.hold, c)
 		end
 	end)
 	-- what lies around is only to look at: tools on the train, and what enemies drop
@@ -1944,11 +2088,11 @@ function Run.hook()
 		Hud.forget(e.player)
 	end)
 
-	task.every(0.05, Run.tick)
-	task.every(0.05, showBridges)
-	task.every(0.1, markLaying)
-	task.every(0.1, markGuns)
-	task.every(SLOW, Run.slow)
+	every(0.05, Run.tick)
+	every(0.05, showBridges)
+	every(0.05, showNext)
+	every(0.1, markGuns)
+	every(SLOW, Run.slow)
 end
 
 return Run

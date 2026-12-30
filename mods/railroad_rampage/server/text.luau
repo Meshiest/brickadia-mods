@@ -20,11 +20,4 @@ function Text.bold(value: any): string
 	return `<b>{value}</>`
 end
 
-local ESCAPES = { ["<"] = "&lt;", [">"] = "&gt;", ["_"] = "&und;" }
-
--- A player's name for a message, so that nothing in it changes how the message looks.
-function Text.name(value: string): string
-	return (string.gsub(value, "[<>_]", ESCAPES))
-end
-
 return Text

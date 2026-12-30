@@ -1,10 +1,11 @@
 --!nonstrict
--- The medicine wagon: turns the wood in it into first aid kits, which lie on its counter until a hurt
--- player takes one.
+-- The medicine wagon: turns the wood in it into first aid kits, which lie on its counter until a player
+-- takes one along, to use it anywhere.
 
 local Tuning = require("./tuning")
 local Ailments = require("./ailments")
 local State = require("./state")
+local Carry = require("./carry")
 local Tips = require("./tips")
 local Assets = require("./assets")
 local Train = require("./train")
@@ -54,13 +55,23 @@ function Medic.heal(character): boolean
 	return true
 end
 
--- Uses a kit from the counter of a wagon on a character. Returns whether it did.
-function Medic.take(w, character): boolean
-	if w.load.kits < 1 or not Medic.heal(character) then
+-- Gives a character a kit from the counter of a wagon. Returns how many.
+function Medic.take(w, character): number
+	local got = Carry.give(character, "kit", math.min(w.load.kits, 1))
+	if got > 0 then
+		w.load.kits -= got
+		Train.showGoods(w)
+	end
+	return got
+end
+
+-- Uses a kit that a character carries. Returns whether it did.
+function Medic.use(character): boolean
+	if Carry.of(character).kit < 1 or not Medic.heal(character) then
 		return false
 	end
-	w.load.kits -= 1
-	Train.showGoods(w)
+	-- it stays in hand until the potion is empty
+	Carry.take(character, "kit", 1, 0.9)
 	return true
 end
 

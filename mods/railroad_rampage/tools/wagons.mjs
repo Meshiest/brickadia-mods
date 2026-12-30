@@ -2,7 +2,7 @@
 // wagon, a powder wagon, a scrapyard crane, a
 // hospital car, and an open gun tub. Sizes are half sizes in grid units. x runs along the train with the front at
 // +100, and z is from the ground. About 30 units are a meter.
-import { C, decal, interact, marker, nameTag } from './prefab.mjs';
+import { C, decal, interact, marker, nameTag, top } from './prefab.mjs';
 
 const METAL = { material: 'BMC_Metallic' };
 const GLOW = { material: 'BMC_Glow' };
@@ -319,6 +319,11 @@ function storage(k) {
 		const sign = (label, size) => ({ components: [...interact('Ammo'), ...decal(label, size, s)] });
 		k.brick(27, 42 * s, 44, 9, 2, 9, T.armorDark, ammo).brick(27, 42 * s, 62, 9, 2, 1, T.iron, ammo);
 		k.brick(27, 45 * s, 51, 8, 1, 5, T.armor, sign('<icon>crosshairs</>', 6)).brick(27, 45 * s, 46, 8, 1, 2, T.black, sign('AMMO', 2.6));
+		// the meds box
+		const meds = { components: interact('Meds') };
+		const label = (text, size) => ({ components: [...interact('Meds'), ...decal(text, size, s)] });
+		k.brick(-51, 42 * s, 44, 9, 2, 9, T.armorDark, meds).brick(-51, 42 * s, 62, 9, 2, 1, T.iron, meds);
+		k.brick(-51, 45 * s, 51, 8, 1, 5, T.green, label('<icon>pills</>', 6)).brick(-51, 45 * s, 46, 8, 1, 2, T.black, label('MEDS', 2.6));
 		// the gun rack
 		const guns = { components: interact('Guns') };
 		const plate = (label, size) => ({ components: [...interact('Guns'), ...decal(label, size, s)] });
@@ -496,7 +501,8 @@ function medic(k) {
 	k.roof(0, 94, 95, T.iron).post(70, 26, 100, 116, 4, T.black).post(70, 26, 116, 118, 6, T.black);
 }
 
-// A low armored tub around a turntable, whose seat looks over the wagons beside it.
+// An armored tub around a tall mount, whose seat looks over the wagons beside it. The ammo box in front of
+// the seat is in reach from there, and the one on the side from the ground.
 function minigun(k) {
 	k.flatbed();
 	for (const [z, color] of [[46, T.armorDark], [58, T.armor]]) {
@@ -505,8 +511,10 @@ function minigun(k) {
 		}
 	}
 	for (const e of SIDES) k.brick(85 * e, 0, 46, 5, 40, 6, T.armor).brick(85 * e, 0, 58, 1, 38, 2, T.hazard);
-	k.post(0, 0, 46, 66, 28, T.black).post(0, 0, 66, 70, 26, T.armorDark);
-	k.p.part('B_Seat', 0, 0, 70, 11, T.oxide, {
+	k.post(0, 0, 46, 54, 30, T.black).post(0, 0, 54, 106, 12, T.gun, METAL);
+	// narrower than the seat, which would be hidden from the ground
+	k.brick(0, 0, 106, 5, 5, 4, T.armorDark);
+	k.p.part('B_Seat', 0, 0, 114, 11, T.oxide, {
 		// it looks to the side by itself, and this turns it to the front
 		rotation: 3,
 		half: [10, 10, 11],
@@ -522,7 +530,17 @@ function minigun(k) {
 	k.brick(56, -14, 46, 14, 8, 6, T.armor).brick(56, 6, 46, 14, 8, 5, T.woodDark).brick(54, -14, 58, 9, 6, 3, T.brass, METAL);
 	k.brick(-56, 12, 46, 14, 10, 6, T.armor).brick(-56, -12, 46, 12, 8, 4, T.armorDark).roll('y', -56, 12, 64, 6, 8, T.gun, METAL);
 	k.brick(36, -14, 60, 6, 3, 1, T.brass, METAL);
-	k.hatch(-40, 40, 46, 'Upgrade', 'recycle', 'AMMO').hatch(40, 40, 46, 'Damage', 'burst', 'DAMAGE');
+	const ammo = { components: interact('Ammo') };
+	const sign = (label, size, face) => ({ components: [...interact('Ammo'), ...decal(label, size, face)] });
+	// an arm holds the box in front
+	k.brick(36, 0, 98, 24, 5, 4, T.gun);
+	k.brick(45, 0, 106, 15, 10, 4, T.iron, ammo).brick(45, 0, 114, 10, 10, 8, T.armor, ammo);
+	k.brick(45, 0, 130, 9, 9, 1, T.black, { components: [...interact('Ammo'), ...top('<icon>crosshairs</>', 14)] });
+	for (const s of SIDES) {
+		k.brick(0, 42 * s, 46, 10, 2, 10, T.armorDark, ammo).brick(0, 42 * s, 66, 10, 2, 1, T.iron, ammo);
+		k.brick(0, 45 * s, 54, 8, 1, 5, T.armor, sign('<icon>crosshairs</>', 6, s)).brick(0, 45 * s, 48, 8, 1, 2, T.black, sign('AMMO', 2.6, s));
+	}
+	k.hatch(-40, 40, 46, 'Upgrade', 'recycle', 'SAVER').hatch(40, 40, 46, 'Damage', 'burst', 'DAMAGE');
 }
 
 // A generator that feeds a tall coil of copper, whose top the lightning comes from.
@@ -621,7 +639,8 @@ function passenger(k) {
 	const glass = { ...GLASS, components: interact(NAMES.passenger) };
 	k.brick(0, 0, 46, 91, 14, 1, T.rose);
 	for (const s of SIDES) {
-		k.brick(0, 51 * s, 14, 15, 7, 8, T.woodDark).brick(0, 51 * s, 30, 15, 7, 1, T.gold, METAL);
+		// three steps up from the running board, each 3 plates tall, which players can walk up
+		[T.woodDark, T.wood, T.woodDark].forEach((color, i) => k.brick(0, (55 - 5 * i) * s, 14 + 12 * i, 15, 15 - 5 * i, 6, color));
 		for (const e of SIDES) {
 			// a side of the door: the panel, three windows with curtains, and the wall above them
 			k.brick(56 * e, 38 * s, 46, 38, 2, 10, T.gold, METAL).brick(56 * e, 41 * s, 64, 38, 1, 1, T.goldPale, METAL);

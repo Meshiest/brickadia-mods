@@ -1,19 +1,20 @@
 --!strict
--- What frost and fire do to players for a while: frost slows them down, and fire keeps hurting them.
+-- What frost, mud, and fire do to players for a while: frost and mud slow them down, and fire keeps hurting
+-- them.
 
 local Tuning = require("./tuning")
 
 local Ailments = {}
 
 -- by tostring(character): until when, and when the fire hurts next
-local cold: { [string]: number } = {}
+local slow: { [string]: number } = {}
 local hot: { [string]: { till: number, next: number } } = {}
 
--- Gives a character frost or fire, or more time with it. Returns whether it didn't have it yet.
+-- Gives a character frost, mud, or fire, or more time with it. Returns whether it didn't have it yet.
 function Ailments.give(who: string, kind: string, now: number): boolean
-	if kind == "frost" then
-		local had = (cold[who] or 0) > now
-		cold[who] = now + Tuning.frostSeconds
+	if kind ~= "fire" then
+		local had = (slow[who] or 0) > now
+		slow[who] = now + Tuning.frostSeconds
 		return not had
 	end
 	local fire = hot[who]
@@ -23,7 +24,7 @@ end
 
 -- How fast a character is, as a share of its normal speed.
 function Ailments.pace(who: string, now: number): number
-	return if (cold[who] or 0) > now then Tuning.frostPace else 1
+	return if (slow[who] or 0) > now then Tuning.frostPace else 1
 end
 
 -- Whether the fire hurts a character now. It does so once a second.
@@ -42,11 +43,11 @@ function Ailments.burns(who: string, now: number): boolean
 end
 
 function Ailments.cure(who: string)
-	cold[who], hot[who] = nil, nil
+	slow[who], hot[who] = nil, nil
 end
 
 function Ailments.clear()
-	cold, hot = {}, {}
+	slow, hot = {}, {}
 end
 
 return Ailments

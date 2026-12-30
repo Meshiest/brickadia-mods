@@ -8,6 +8,7 @@ local State = require("./state")
 local Train = require("./train")
 local hi = require("./text").hi
 local Mobs = require("./mobs")
+local Giants = require("./giants")
 
 local Works = {}
 
@@ -44,14 +45,16 @@ function Works.turrets(now: number)
 		if w.kind ~= "turret" or w.coming or not w.grid.alive then
 			continue
 		end
-		local mob = Mobs.nearest(w.grid.position, Tuning.turretTiles * Tuning.tileUnits)
-		if not living(mob) then
+		local far = Tuning.turretTiles * Tuning.tileUnits
+		local mob = Mobs.nearest(w.grid.position, far)
+		mob = if living(mob) then mob else nil
+		local at = if mob then mob.bot.position else Giants.near(w.grid.position, far)
+		if not at then
 			w.prey = nil
 			continue
-		elseif w.prey ~= mob then
-			w.prey, w.preyAt = mob, now
+		elseif w.prey ~= (mob or "giant") then
+			w.prey, w.preyAt = mob or "giant", now
 		end
-		local at = mob.bot.position
 		local ready = aim(w, at) or now - w.preyAt > Tuning.turretAimSeconds
 		if ready and now > (w.fireAt or 0) then
 			w.fireAt = now + Tuning.turretSeconds
@@ -64,7 +67,12 @@ function Works.turrets(now: number)
 				Projectile.Spawn(Assets.shell, muzzle, way:Normalized() * 6000)
 			end
 			local power = Tuning.turretPower[w.load.level + 1]
-			Mobs.hurt(mob, Tuning.turretDamage * power * (1 + 0.15 * State.level()))
+			local amount = Tuning.turretDamage * power * (1 + 0.15 * State.level())
+			if mob then
+				Mobs.hurt(mob, amount)
+			else
+				Giants.hurt(amount, at)
+			end
 		end
 	end
 end
@@ -144,14 +152,28 @@ function Works.brake(w): (number?, string?)
 	return seconds
 end
 
--- The share of its speed that the train goes at.
-function Works.pace(): number
+-- How much longer a brake slows the train, in seconds.
+local function slowed(): number
+	local ends = 0
 	for _, w in Train.wagons() do
-		if w.kind == "brake" and not w.coming and os.clock() < (w.load.slowUntil or 0) then
-			return Tuning.brakeShare
+		if w.kind == "brake" and not w.coming then
+			ends = math.max(ends, w.load.slowUntil or 0)
 		end
 	end
-	return 1
+	return math.max(ends - os.clock(), 0)
+end
+
+-- The share of its speed that the train goes at.
+function Works.pace(): number
+	return if slowed() > 0 then Tuning.brakeShare else 1
+end
+
+-- How many seconds the train takes for so many studs when it goes on after a wait, with its brakes.
+function Works.secondsFor(studs: number, wait: number): number
+	local seconds, slow = State.secondsFor(math.max(studs, 0)), math.max(slowed() - wait, 0)
+	local share = Tuning.brakeShare
+	-- slow * share is what it gets done of that while the brake is on
+	return wait + if seconds < slow * share then seconds / share else seconds + slow * (1 - share)
 end
 
 -- What the converter of a wagon takes and gives.
@@ -168,7 +190,7 @@ function Works.convert(w, to: string): (boolean, string?)
 	if store[from] < take then
 		return false, `That takes {take} {from}, and the train has {math.floor(store[from])}`
 	elseif store[to] + give > Train.capacity(to) then
-		return false, `The train has no room for more {to}`
+		return false, `Train is full of {to}`
 	end
 	store[from] -= take
 	store[to] += give
@@ -190,8 +212,8 @@ function Works.mint(dt: number): number
 		if w.making >= 1 then
 			w.making = 0
 			w.load.supply -= need
-			made += 1
-			State.earn(1)
+			made += Tuning.mintGold
+			State.earn(Tuning.mintGold)
 			if w.grid.alive then
 				Assets.sound("bell", w.grid.position, 0.8, 1.3)
 			end

@@ -4,6 +4,7 @@
 local Tuning = require("./tuning")
 local Assets = require("./assets")
 local Carry = require("./carry")
+local State = require("./state")
 local Train = require("./train")
 
 local Gunner = {}
@@ -34,10 +35,26 @@ function Gunner.power(weaponType, character): number?
 	end
 	for w, g in gunners do
 		if g.character == character then
-			return Tuning.gunnerDamage[(w.load.damage or 0) + 1]
+			local least = State.firepower(State.who(character)) * Tuning.gunnerOverGun
+			return math.max(
+				Tuning.gunnerDamage[(w.load.damage or 0) + 1],
+				least / Tuning.gunnerPerSecond
+			)
 		end
 	end
 	return Tuning.gunnerDamage[1]
+end
+
+-- How much of a player's hits on a boss count in a second: what its own gun does, and more of it in the
+-- seat of a minigun.
+function Gunner.share(character): number
+	local own = State.firepower(State.who(character))
+	for _, g in gunners do
+		if g.character == character then
+			return own * Tuning.gunnerBoss
+		end
+	end
+	return own
 end
 
 local function sitter(w)

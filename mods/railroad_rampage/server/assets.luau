@@ -91,10 +91,13 @@ Assets.chip = assert(Content.Explosion.Get(`{MOD}:explosions/chip`))
 Assets.droneShot = assert(Content.Projectile.Get(`{MOD}:projectiles/drone_shot`))
 Assets.droneBomb = assert(Content.Projectile.Get(`{MOD}:projectiles/drone_bomb`))
 Assets.rocket = assert(Content.Projectile.Get(`{MOD}:projectiles/rocket`))
+Assets.harpoon = assert(Content.Projectile.Get(`{MOD}:projectiles/harpoon`))
 
 -- what holds a wagon that a player carries, to set it down with
 Assets.hold = assert(Content.Weapon.Get(`{MOD}:tools/hold`))
 
+-- the first aid that players carry
+Assets.kit = assert(Content.Weapon.Get(`{MOD}:tools/kit`))
 -- what players vote on new wagons with
 Assets.vote = assert(Content.Weapon.Get(`{MOD}:tools/vote`))
 -- and to end a train stop with

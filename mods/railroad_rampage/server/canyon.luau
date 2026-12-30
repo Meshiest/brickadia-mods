@@ -89,6 +89,16 @@ function Canyon.apart(x: number, row: number, side: number): boolean
 	return math.abs(Canyon.arm(x, row, side)) >= APART
 end
 
+-- How far from east the track can turn, in degrees. All canyons and branches lead east, and turn up to 70
+-- from it. Going back along one takes 110 or more, and there is nothing left to harvest that way.
+local BACK = 105
+
+-- Whether track that turns from one heading to another leads back the way the canyon came. Track that
+-- already does can still turn out of it.
+function Canyon.back(from: number, to: number): boolean
+	return math.abs(to) > BACK and math.abs(to) >= math.abs(from)
+end
+
 -- Half the floor's width across the canyon.
 function Canyon.half(x: number, row: number): number
 	return 610 + 220 * math.sin(x / 1700 + 3.1 * row)
@@ -147,7 +157,7 @@ function Canyon.start(rng): Vector3
 	local track = Tuning.startPieces * Tuning.pieceUnits
 	for _ = 1, 400 do
 		-- past one river, with room to get going before the next
-		local row, x = rng:int(-20, 20), rng:int(-16, 16) * RIVER + 4100 + rng:int(0, 7) * 160
+		local row, x = rng:int(-20, 20), rng:int(-20, 20) * RIVER + 4100 + rng:int(0, 7) * 160
 		local from, off = Canyon.middle(x, row), 0
 		for ahead = -480, Tuning.startTiles * Tuning.tileUnits, 160 do
 			local most = if ahead <= track then STRAIGHT else Canyon.half(x + ahead, row) - WALL

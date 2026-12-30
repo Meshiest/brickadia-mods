@@ -7,6 +7,7 @@ local Tuning = require("./tuning")
 local Assets = require("./assets")
 local Carry = require("./carry")
 local Ground = require("./ground")
+local Loot = require("./loot")
 local Map = require("./map")
 local Track = require("./track")
 local Train = require("./train")
@@ -28,8 +29,9 @@ local RAILS_EASE, STEP_EASE = 250, 40
 local TRAIN = 125
 -- how close to the rails nothing is built that lies higher than they do
 local CLEAR = 170
--- how close to its middle a stretch takes trees and rocks away
-local CLEARED = 230
+-- how close to its middle a stretch can't have trees, rocks, or chests under it, and how much lower than
+-- the stretch the ground is where they would be buried
+local KEPT, BURIED = 270, 20
 -- how far the bottom of what shows a stretch is below the top
 local DEPTH = 170
 -- how high above the water a ramp ends
@@ -41,10 +43,11 @@ local READY, BLOCKED = ByteColor(60, 255, 90, 255), ByteColor(255, 36, 36, 255)
 -- by tostring(character): the stretch shown to it
 local ghosts = {}
 local builtAt = {}
--- the stretches whose ground isn't solid yet: { at, rise, untilTime, on = { character } }
+-- the stretches whose ground isn't solid yet: { at, rise, untilTime, on = { character }, items = { item } }
 local settling = {}
--- how far from the middle of a stretch its ground reaches, and how high above it players stand
-local REACH, STAND = 330, 60
+-- how far from the middle of a stretch its ground reaches, how high above it players stand and items lie,
+-- and how far below it an item is that it covers
+local REACH, STAND, LIE, COVERED = 330, 60, 25, 400
 -- how far to each side of its middle the new ground comes all the way up. Past it, the ground slopes off.
 local FULL = 200
 -- Someone whose middle is lower than this above a stretch is in it: it is 25 when they stand on top.
@@ -69,6 +72,29 @@ function Bridge.base(feet: number, tip: Vector3?, x: number, y: number): number
 	local near = math.clamp((RAILS - away) / RAILS_EASE, 0, 1)
 	local close = math.clamp((STEP - math.abs(tip.z - feet)) / STEP_EASE, 0, 1)
 	return feet + (tip.z - feet) * near * close
+end
+
+-- How high a stretch is at a point.
+local function heightAt(at: Vector3, rise: Vector2, p: any): number
+	return at.z + (p.x - at.x) * rise.x + (p.y - at.y) * rise.y
+end
+
+-- The first thing that a stretch would bury, or nil: a tree, a rock, or a chest.
+local function under(at: Vector3, rise: Vector2)
+	for _, tile in Map.within(at, KEPT, true) do
+		local x, y = Map.center(tile.ix, tile.iy)
+		x, y = x + (tile.sx or 0), y + (tile.sy or 0)
+		local ground = (tile.top + (tile.low or tile.top)) / 2
+		if
+			tile.kind ~= "boulder"
+			and (x - at.x) ^ 2 + (y - at.y) ^ 2 < KEPT ^ 2
+			and heightAt(at, rise, { x = x, y = y }) - ground > BURIED
+			and (tile.kind ~= "wild" or Ground.wooded(x, y, tile.top))
+		then
+			return tile
+		end
+	end
+	return nil
 end
 
 -- Where a character points a bridge, why it can't be there, how much it climbs along x and y for each
@@ -111,6 +137,10 @@ function Bridge.aim(character): (Vector3?, string?, Vector2?, Vector2?)
 	elseif Track.covered(at, CLEAR) then
 		return at, "That would cover the track", rise, ahead
 	end
+	local kept = under(at, rise)
+	if kept then
+		return at, Track.reason(kept.kind, kept.node), rise, ahead
+	end
 	return at, nil, rise, ahead
 end
 
@@ -121,11 +151,6 @@ local function lift(character, z: number)
 	character.velocity = Vector3(0, 0, 0)
 end
 
--- How high a stretch is at a point.
-local function heightAt(at: Vector3, rise: Vector2, p: Vector3): number
-	return at.z + (p.x - at.x) * rise.x + (p.y - at.y) * rise.y
-end
-
 -- Whether a stretch comes up right where a point is, and not just near it. ahead is the way it goes.
 function Bridge.covers(at: Vector3, ahead: Vector2, p: Vector3): boolean
 	local dx, dy = p.x - at.x, p.y - at.y
@@ -133,8 +158,15 @@ function Bridge.covers(at: Vector3, ahead: Vector2, p: Vector3): boolean
 		and math.abs(dy * ahead.x - dx * ahead.y) < FULL
 end
 
+-- Puts something that was dropped on top of the ground at a height.
+local function raise(item, z: number)
+	local p = item.grid.position
+	item.grid.transform = Transform(Vector3(p.x, p.y, z + LIE), item.grid.transform.rotation)
+	item.grid.velocity = Vector3(0, 0, 0)
+end
+
 -- The ground of a new stretch comes up around the players in it, and they can sink into it until it
--- is solid. This keeps them on top. Those beside it stay where they are, unless they do sink.
+-- is solid. This keeps them on top, and what lies there. Those beside it stay where they are, unless they do sink.
 local function carryUp(at: Vector3, rise: Vector2, ahead: Vector2, characters)
 	local on = {}
 	for _, c in characters do
@@ -152,15 +184,29 @@ local function carryUp(at: Vector3, rise: Vector2, ahead: Vector2, characters)
 			end
 		end
 	end
+	local items = {}
+	for _, item in Loot.all() do
+		local p = item.grid.alive and item.grid.position
+		if p and (p.x - at.x) ^ 2 + (p.y - at.y) ^ 2 < REACH ^ 2 then
+			local z = heightAt(at, rise, p)
+			if p.z < z + LIE and p.z > z - COVERED then
+				table.insert(items, item)
+				if p.z < z and Bridge.covers(at, ahead, p) then
+					raise(item, z)
+				end
+			end
+		end
+	end
 	table.insert(settling, {
 		at = at,
 		rise = rise,
 		untilTime = os.clock() + Tuning.bridgeSettleSeconds,
 		on = on,
+		items = items,
 	})
 end
 
--- Brings players back up who sank into the ground. characters are those on foot. Call it a few times a
+-- Brings players and dropped things back up that sank into the ground. characters are those on foot. Call it a few times a
 -- second.
 function Bridge.hold(characters)
 	local now = os.clock()
@@ -176,6 +222,17 @@ function Bridge.hold(characters)
 				and Ground.buried(p)
 			then
 				lift(c, heightAt(s.at, s.rise, p))
+			end
+		end
+		for _, item in s.items do
+			local p = item.grid.alive and item.grid.position
+			if
+				p
+				and (p.x - s.at.x) ^ 2 + (p.y - s.at.y) ^ 2 < REACH ^ 2
+				and p.z < heightAt(s.at, s.rise, p)
+				and Ground.buried(p)
+			then
+				raise(item, heightAt(s.at, s.rise, p))
 			end
 		end
 		if now > s.untilTime then
@@ -219,8 +276,6 @@ function Bridge.build(character, characters): (boolean, string?)
 			end
 			builtAt[k] = os.clock()
 			Carry.take(character, kind, cost)
-			-- trees and rocks in it would be in the way of the track
-			Map.smash(at, CLEARED)
 			Track.unbury(at, REACH)
 			carryUp(at, rise, ahead, characters)
 			return true

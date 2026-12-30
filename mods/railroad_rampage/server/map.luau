@@ -78,6 +78,28 @@ local KITS = {
 		boulders = { "boulder_crystal", "boulder_crystal_b" },
 		walls = { "wall_crystal", "wall_crystal_b" },
 	},
+	swamp = {
+		foes = "swamp",
+		trees = { "tree_willow", "tree_willow", "tree_mangrove" },
+		rocks = { "rock_moss", "rock_moss_b" },
+		boulders = { "boulder_moss", "boulder_moss_b" },
+		walls = { "wall_moss", "wall_moss_b" },
+	},
+	blossom = {
+		foes = "blossom",
+		trees = { "tree_cherry", "tree_cherry", "tree_cherry_b" },
+		rocks = { "rock_gray", "rock_gray_b" },
+		boulders = { "boulder_gray", "boulder_gray_b" },
+		walls = { "wall_gray", "wall_gray_b" },
+	},
+	oasis = {
+		foes = "oasis",
+		tree = "palm",
+		trees = { "tree_palm", "tree_palm_b" },
+		rocks = { "rock_sand", "rock_sand_b" },
+		boulders = { "boulder_sand", "boulder_sand_b" },
+		walls = { "wall_sand", "wall_sand_b" },
+	},
 }
 local NAMES = {
 	ForestCanyon = { label = "Forest Canyon", kit = KITS.green },
@@ -88,6 +110,9 @@ local NAMES = {
 	AutumnCanyon = { label = "Autumn Canyon", kit = KITS.autumn },
 	SavannaCanyon = { label = "Savanna Canyon", kit = KITS.savanna },
 	CrystalCanyon = { label = "Crystal Canyon", kit = KITS.crystal },
+	SwampCanyon = { label = "Swamp Canyon", kit = KITS.swamp },
+	BlossomCanyon = { label = "Blossom Canyon", kit = KITS.blossom },
+	OasisCanyon = { label = "Oasis Canyon", kit = KITS.oasis },
 	-- the game's own Wilds
 	Alpine = { label = "Alpine", kit = KITS.green },
 	Cliffs = { label = "Cliffs", kit = KITS.green },
@@ -101,7 +126,7 @@ local NAMES = {
 	PaintedHills = { label = "Painted Hills", kit = KITS.sand },
 	SaltFlats = { label = "Salt Flats", kit = KITS.sand },
 	SnowHills = { label = "Snow Hills", kit = KITS.ice },
-	Swamp = { label = "Swamp", kit = KITS.green },
+	Swamp = { label = "Swamp", kit = KITS.swamp },
 	Volcanic = { label = "Volcanic", kit = KITS.ash },
 	Ocean = { label = "Ocean", kit = KITS.green },
 }
@@ -601,7 +626,7 @@ function Map.planNode(plan)
 		rng:shuffle(free)
 		rng:shuffle(banks)
 		-- what the track of a tile takes there, and some to spare
-		local least = State.trackCost(n) * Tuning.tileUnits / Tuning.pieceUnits
+		local least = State.trackCost() * Tuning.tileUnits / Tuning.pieceUnits
 		local margin = math.max(
 			Tuning.resourceMargin * State.forCrew(Tuning.crewResources),
 			least * Tuning.resourceSpare
@@ -695,7 +720,7 @@ end
 -- Makes sure that there is enough ore and wood beside the start, whatever the land is like there.
 -- Returns how much ore and wood is still missing when there was no room.
 function Map.stock(plan): (number, number)
-	local more = State.forCrew(Tuning.crewResources) * State.trackCost(0)
+	local more = State.forCrew(Tuning.crewResources) * State.trackCost()
 	local spots, count = {}, { rock = 0, tree = 0 }
 	for _, t in plan.tiles do
 		local at, off = closest(plan, t.ix, t.iy, 1)
@@ -843,10 +868,46 @@ function Map.rim(n: number, side: number): Vector3?
 	return if z and z > node.top + 600 then Vector3(x, y, z) else nil
 end
 
+-- A flat place high up in the side of the canyon beside route tile n: the closest one that good allows and
+-- hidden says is out of sight, or else the closest one that good allows. side is as in Map.rim. nil where
+-- there is none, or the ground isn't solid.
+function Map.ledge(
+	n: number,
+	side: number,
+	good: (Vector3) -> boolean,
+	hidden: (Vector3) -> boolean
+): Vector3?
+	local node = plan and plan.row and plan.path[math.min(n, #plan.path)]
+	if not node then
+		return nil
+	end
+	local x, at = center(node.ix, node.iy)
+	local first, before = nil, nil
+	for off = Tuning.ledgeFrom, Tuning.ledgeTo, Tuning.ledgeStep do
+		local y = at + side * off
+		local z = Ground.below(x, y, node.top + 3500, 3300)
+		-- a place is flat when the ground a step farther back is about as high
+		if before and z and math.abs(z - before.z) < Tuning.ledgeStep and good(before) then
+			if hidden(before) then
+				return before
+			end
+			first = first or before
+		end
+		local up = if z then z - node.top else 0
+		before = if up > Tuning.ledgeHigh and up < Tuning.ledgeMost then Vector3(x, y, z) else nil
+	end
+	return first
+end
+
 -- The name and the pieces of the land at a point.
 local function landAt(x: number, y: number, z: number)
 	local world = Terrain.world
 	return NAMES[world and world:BiomeAt(Vector3(x, y, z)) or ""] or PLAIN
+end
+
+-- The number of the canyon that the route is in, or nil in other land.
+function Map.canyon(): number?
+	return if plan then plan.row else nil
 end
 
 -- The name and the pieces of the land at a tile of the route.
@@ -886,6 +947,11 @@ function Map.fork(n: number): { at: number, tiles: number, left: string, right: 
 	}
 end
 
+-- Whether track that turns from one heading to another would lead back along the canyon.
+function Map.back(from: number, to: number): boolean
+	return plan ~= nil and plan.row ~= nil and Canyon.back(from, to)
+end
+
 function Map.node(n: number)
 	return plan and plan.path[n]
 end
@@ -914,11 +980,48 @@ local function sunken(placed): boolean
 	return inside == true or ground > top.z - Tuning.sunkenUnits
 end
 
+-- how far above its ground the bricks of a tree or rock start to count, since roots may be in the
+-- ground, and the share of them that may be in a wall
+local ROOTS, IN_WALL = 25, 0.12
+
+-- Whether a tree or rock at (x, y) stands in a wall: its trunk does, or a good part of its bricks.
+local function walled(tile, x: number, y: number): boolean
+	for up = 40, 120, 40 do
+		if Ground.inside(Vector3(x, y, tile.top + up)) then
+			return true
+		end
+	end
+	local all, covered = 0, 0
+	for _, b in tile.placed.bricks do
+		local p = b.position
+		if p.z > tile.top + ROOTS then
+			all += 1
+			if Ground.inside(Vector3(p.x, p.y, p.z)) then
+				covered += 1
+			end
+		end
+	end
+	return covered > all * IN_WALL
+end
+
 -- Has the wood or ore of a tile that couldn't be placed grow farther on.
 local function owe(tile)
 	if plan and (tile.kind == "tree" or tile.kind == "rock") then
 		local gives = if tile.kind == "tree" then Tuning.treeWood else Tuning.rockOre
 		plan.need[tile.kind] += gives + (tile.extra or 0)
+	end
+end
+
+-- the ore in the models of the rocks, and what it is in the golden ones
+local ORE, GOLD = ByteColor(214, 126, 64, 255), ByteColor(255, 200, 24, 255)
+
+-- Turns the orange ore of a rock into gold.
+local function gild(placed)
+	for _, b in placed.bricks do
+		local c = b.color
+		if c.r == ORE.r and c.g == ORE.g and c.b == ORE.b then
+			b.color, b.material = GOLD, Enum.BrickMaterial.Metal
+		end
 	end
 end
 
@@ -947,9 +1050,15 @@ local function placeTile(tile)
 	if not tile.placed then
 		owe(tile)
 		tile.kind = "open"
-	elseif (tile.kind == "tree" or tile.kind == "rock") and sunken(tile.placed) then
+	elseif
+		(tile.kind == "tree" or tile.kind == "rock")
+		and (sunken(tile.placed) or walled(tile, x, y))
+	then
 		owe(tile)
 		Map.clearTile(tile)
+	elseif tile.kind == "rock" and rng:next() < Tuning.goldenShare then
+		tile.golden = true
+		gild(tile.placed)
 	elseif tile.kind == "chest" and onChest then
 		onChest(tile, tile.placed)
 	end
@@ -1023,15 +1132,17 @@ function Map.blocker(x: number, y: number, reach: number, solid: boolean?): stri
 	return nil
 end
 
--- The tiles with something on them that reaches within some units of a point.
-function Map.within(p, reach: number)
+-- The tiles with something on them that reaches within some units of a point. wild adds those where the
+-- land's own trees can be.
+function Map.within(p, reach: number, wild: boolean?)
 	local out = {}
 	local cx, cy = Map.tileAt(p.x, p.y)
 	local most = math.ceil((reach + 62) / T)
 	for ix = cx - most, cx + most do
 		for iy = cy - most, cy + most do
 			local tile = plan and plan.tiles[key(ix, iy)]
-			local own = tile and tile.placed and REACH[tile.kind]
+			local own = tile
+				and (tile.placed and REACH[tile.kind] or (wild and tile.kind == "wild" and 0))
 			if own then
 				local x, y = center(ix, iy)
 				local dx, dy = x + (tile.sx or 0) - p.x, y + (tile.sy or 0) - p.y
@@ -1047,8 +1158,9 @@ end
 -- Knocks down the trees and rocks within reach of a point. Returns how many.
 function Map.smash(p, reach: number): number
 	local n, cx, cy = 0, Map.tileAt(p.x, p.y)
-	for ix = cx - 1, cx + 1 do
-		for iy = cy - 1, cy + 1 do
+	local far = math.ceil(reach / T)
+	for ix = cx - far, cx + far do
+		for iy = cy - far, cy + far do
 			local tile = plan and plan.tiles[key(ix, iy)]
 			local x, y = center(ix, iy)
 			if
@@ -1071,7 +1183,7 @@ function Map.clearTile(tile)
 		tile.placed = nil
 	end
 	tile.kind = "open"
-	tile.hits, tile.pieces, tile.sx, tile.sy = nil, nil, nil, nil
+	tile.hits, tile.pieces, tile.sx, tile.sy, tile.golden = nil, nil, nil, nil, nil
 end
 
 -- Looks at a tile's ground again after it changed.
@@ -1173,9 +1285,26 @@ function Map.follow(tile, d: number)
 	end
 end
 
+-- Whether a part of the route that is still there is within reach of a point.
+function Map.near(p, reach: number): boolean
+	for n = first, if plan then #plan.path else 0 do
+		local x, y = center(plan.path[n].ix, plan.path[n].iy)
+		if (x - p.x) ^ 2 + (y - p.y) ^ 2 < reach * reach then
+			return true
+		end
+	end
+	return false
+end
+
+-- how far beside the route players may have dug
+local DUG = 600
+
 -- Takes away what the mode put around the route before tile n.
 function Map.dropBefore(n: number)
 	while first < n and nodes[first] do
+		local node = plan.path[first]
+		local x, y = center(node.ix, node.iy)
+		Ground.changed(Vector3(x, y, node.top), DUG)
 		for _, tile in nodes[first] do
 			tile.gone = true
 			if tile.placed then

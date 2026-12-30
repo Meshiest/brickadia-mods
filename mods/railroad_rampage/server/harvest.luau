@@ -24,24 +24,27 @@ local WORK = {
 		gives = "wood",
 		n = "treeWood",
 		hits = "treeHits",
-		need = "Trees need an axe",
 	},
 	rock = {
 		tool = "pickaxe",
 		gives = "ore",
 		n = "rockOre",
 		hits = "rockHits",
-		need = "Rocks need a pickaxe",
 	},
 }
 local tell = nil
 -- hits on the land's own trees: { x, y, n }
 local chops = {}
 
+-- What a tree or rock with n in it leaves. One that a swing only took along leaves less.
+function Harvest.leaves(n: number, along: boolean?): number
+	return if along then math.max(math.round(n * Tuning.spreadShare), 1) else n
+end
+
 -- Brings one of the land's own trees down, with its wood a bit off its foot: away is that far. The
--- biggest give twice as much.
-local function bringDown(foot, wide: number, away)
-	local n = Tuning.wildWood * (if wide > Tuning.bigTreeUnits then 2 else 1)
+-- biggest give twice as much. along is for one that a swing only took along.
+local function bringDown(foot, wide: number, away, along: boolean?)
+	local n = Harvest.leaves(Tuning.wildWood * (if wide > Tuning.bigTreeUnits then 2 else 1), along)
 	Loot.drop("wood", n, foot.x + away.x, foot.y + away.y, foot.z + 90, "hop")
 	Ground.fellTree(foot, wide, function(gone)
 		if not gone then
@@ -76,7 +79,7 @@ end
 
 -- Hits one of the land's own trees by its foot. blow is where the tool hit it, if it did itself. Returns
 -- whether the tree came down.
-local function chop(foot, wide: number, character, blow: any?): boolean
+local function chop(foot, wide: number, character, blow: any?, along: boolean?): boolean
 	local c, i = chopsOf(foot, wide)
 	c.n += 1
 	local need = State.hits(Tuning.wildHits)
@@ -93,18 +96,27 @@ local function chop(foot, wide: number, character, blow: any?): boolean
 	Assets.sound("wood_break", foot)
 	-- on the player's side of the hole it leaves
 	local p = character.position
-	bringDown(foot, wide, Vector3(p.x - foot.x, p.y - foot.y, 0):Normalized() * (wide / 2 + 40))
+	local away = Vector3(p.x - foot.x, p.y - foot.y, 0):Normalized() * (wide / 2 + 40)
+	bringDown(foot, wide, away, along)
 	return true
 end
 
--- Hits a tree or rock tile once with a tool. blow is where the tool hit it, if it did itself. Returns
--- whether it gave way.
-function Harvest.hit(tile, tool: string, character, blow: any?): boolean
+-- Takes a tree or rock away, and leaves what it has in it.
+local function giveWay(tile, x: number, y: number, along: boolean?)
+	local work, golden = WORK[tile.kind], tile.golden
+	Map.clearTile(tile)
+	local n = Harvest.leaves(Tuning[work.n] + (tile.extra or 0), along)
+	Loot.drop(work.gives, n, x, y, nil, "hop")
+	if golden then
+		Loot.drop("gold", State.coins(Tuning.goldenGold), x, y, nil, "hop")
+	end
+end
+
+-- Hits a tree or rock tile once with a tool. blow is where the tool hit it, if it did itself, and along is
+-- for one that a swing only took along. Returns whether it gave way.
+function Harvest.hit(tile, tool: string, character, blow: any?, along: boolean?): boolean
 	local work = WORK[tile.kind]
-	if not work then
-		return false
-	elseif tool ~= work.tool then
-		tell(character, work.need)
+	if not work or tool ~= work.tool then
 		return false
 	end
 	local x, y = Map.center(tile.ix, tile.iy)
@@ -137,8 +149,7 @@ function Harvest.hit(tile, tool: string, character, blow: any?): boolean
 		return false
 	end
 	Assets.sound(work.gives .. "_break", at)
-	Map.clearTile(tile)
-	Loot.drop(work.gives, Tuning[work.n] + (tile.extra or 0), x, y, nil, "hop")
+	giveWay(tile, x, y, along)
 	return true
 end
 
@@ -194,7 +205,7 @@ local function spread(tool: string, character, p: Vector3, tile)
 		return a.d < b.d
 	end)
 	for i = 1, math.min(#near, n) do
-		Harvest.hit(near[i].tile, tool, character)
+		Harvest.hit(near[i].tile, tool, character, nil, true)
 	end
 	n -= #near
 	if n <= 0 or tool ~= "axe" then
@@ -204,7 +215,7 @@ local function spread(tool: string, character, p: Vector3, tile)
 		local foot = tree.foot
 		-- not the one that was hit
 		if (foot.x - p.x) ^ 2 + (foot.y - p.y) ^ 2 > math.max(80, tree.wide / 2) ^ 2 then
-			chop(foot, tree.wide, character)
+			chop(foot, tree.wide, character, nil, true)
 			n -= 1
 			if n == 0 then
 				return
@@ -229,8 +240,7 @@ function Harvest.blast(p, reach: number, boulders: boolean)
 		if work then
 			local x, y = Map.center(tile.ix, tile.iy)
 			sound(work.gives, Vector3(x, y, Map.top(tile)))
-			Map.clearTile(tile)
-			Loot.drop(work.gives, Tuning[work.n] + (tile.extra or 0), x, y, nil, "hop")
+			giveWay(tile, x, y)
 		elseif tile.kind == "boulder" and boulders then
 			Map.clearTile(tile)
 		end
@@ -281,8 +291,6 @@ function Harvest.swing(tool: string, character, origin: Vector3, direction: Vect
 		if foot and tool == "axe" then
 			chop(foot, wide, character, hit)
 			spread(tool, character, foot, nil)
-		elseif foot then
-			tell(character, "Trees need an axe")
 		end
 		return
 	end

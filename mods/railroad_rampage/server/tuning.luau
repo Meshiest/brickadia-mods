@@ -32,6 +32,12 @@ local values = {
 	tilesAtOnce = 3,
 	tilesBehind = 9,
 	collapseUnits = 420,
+	-- the ground is put back, and what players built is taken away, this far from the route and from every
+	-- player, one place at a time
+	mendUnits = 4000,
+	mendSeconds = 0.5,
+	-- what players build this close to the route belongs to the run
+	buildUnits = 1500,
 	-- how far from the route players can build before it follows them
 	strayTiles = 6,
 	-- how far under the train a player is brought back from
@@ -42,6 +48,8 @@ local values = {
 	turnMost = 45,
 	-- how close to the end of the track a player chooses where it goes next
 	layUnits = 400,
+	-- how far away the place that they look at can be
+	lookUnits = 3000,
 
 	-- what a stretch of bridge takes, in wood or ore, and how far it reaches
 	bridgeCost = 1,
@@ -60,17 +68,17 @@ local values = {
 
 	-- trees and rocks: how much wood and ore the mode adds for each tile of the path, which
 	-- takes about 1 of each
-	resourceMargin = 3,
+	resourceMargin = 2,
 	-- how much wood and how much ore there is at least beside the start, for one player
-	startWood = 24,
-	startOre = 36,
+	startWood = 16,
+	startOre = 24,
 	-- how many more hits they take at each level, as a share, and the most times as many
 	hitsPerLevel = 0.08,
-	hitsMost = 2,
+	hitsMost = 1.75,
 	treeHits = 3,
-	treeWood = 3,
+	treeWood = 2,
 	wildHits = 5,
-	wildWood = 4,
+	wildWood = 3,
 	-- how wide a trunk has to be to give twice the wood
 	bigTreeUnits = 170,
 	rockHits = 4,
@@ -78,11 +86,16 @@ local values = {
 	chopShare = 0.5,
 	-- how high above the ground what is left has to reach
 	chopSeen = 45,
-	rockOre = 3,
+	rockOre = 2,
+	-- how much more gold everything gives, than the numbers here and elsewhere say
+	goldShare = 1.08,
+	-- the share of rocks with golden ore, and how much gold those have on top of the ore
+	goldenShare = 0.01,
+	goldenGold = 4,
 	-- a chest about every this many tiles of path
-	chestEvery = 8,
+	chestEvery = 16,
 	-- the share of chests with a wagon
-	chestWagons = 0.12,
+	chestWagons = 0.06,
 	-- the first chest from this tile on has the blueprint of a gun, and then one each time this many more
 	-- tiles went by
 	blueprintFirst = 20,
@@ -90,7 +103,9 @@ local values = {
 
 	-- the train
 	wagonSpacing = 21.2,
-	maxWagons = 8,
+	-- the engine counts too, and behind the train stays track for so many more
+	maxWagons = 17,
+	spareWagons = 5,
 	-- what each new wagon costs, how much more each one does after those, and how long a vote takes
 	wagonPrices = { 8, 15, 24, 35, 48 },
 	wagonPriceMore = 15,
@@ -109,12 +124,20 @@ local values = {
 	pocketStillSeconds = 12,
 	pocketStillUnits = 40,
 	pocketUnits = 600,
+	-- how long the train takes for a tile at first, how much faster each piece of track that players lay
+	-- makes it, as a share of its first speed, and how many times its first speed is the most
 	secondsPerTile = 30,
-	speedupPerLevel = 1.06,
-	fastestSecondsPerTile = 12.5,
+	speedPerTrack = 0.0075,
+	speedMost = 3,
+	-- The first tracks speed it up more, so that one player doesn't wait for it: by this share after so
+	-- many of them. It is shared by the crew, whose train is faster anyway, and wears off until the last
+	-- of the tracks here.
+	earlyShare = 1.15,
+	earlyTracks = 12,
+	earlyUntil = 160,
 	-- The train starts a run at this share of its speed, and is up to all of it after so many tiles.
-	gentleShare = 0.6,
-	gentleTiles = 15,
+	gentleShare = 0.5,
+	gentleTiles = 5,
 	startSeconds = 60,
 	travelSeconds = 20,
 	-- how long to clear the land for the first track before another place is tried, how long until what
@@ -132,7 +155,7 @@ local values = {
 	-- how many tracks' worth of wood and ore a wagon holds at first
 	storagePerWagon = 6,
 	trackPerCrafter = 6,
-	-- how much more a wagon holds with each level
+	-- how much more a wagon holds with each level. The ammo is for each player.
 	ammoPerLevel = 100,
 	storagePerLevel = 5,
 	trackPerLevel = 3,
@@ -140,18 +163,14 @@ local values = {
 	startTrack = 4,
 	-- a track takes 1 wood and 1 ore, and 1 more of each from each of these numbers of players on
 	trackCostPlayers = { 16 },
-	-- or, if that is more, this much more of each for every trackCostTiles travelled, up to trackCostMost
-	trackCostTiles = 100,
-	trackCostMore = 2,
-	trackCostMost = 9,
 	-- how many times as much wood and ore as its track takes the land has at least
 	resourceSpare = 1.3,
 	-- how many times as much ore as wood there is, since ammo, bombs, and wagons take ore too
 	oreMore = 1.5,
 	-- where the land has no room for that, this many of the trees and rocks before it hold up to this much
 	-- more
-	richTiles = 6,
-	richMost = 9,
+	richTiles = 12,
+	richMost = 4,
 	turretTiles = 6,
 	turretSeconds = 1.2,
 	turretDamage = 40,
@@ -187,14 +206,20 @@ local values = {
 	decoyUnits = 1300,
 	-- how much wood or ore a wagon that makes something of it holds for itself
 	supplyMost = 6,
-	-- The Mint wagon turns this much track into a gold at each level, in this time, and holds so much.
-	mintTrack = { 10, 9, 8, 7, 6, 5 },
-	mintSeconds = 5,
-	mintMost = 20,
+	-- The Mint wagon turns this much track into so much gold at each level, in this time, and holds so much.
+	mintTrack = { 20, 18, 16, 14, 12, 10 },
+	mintGold = 3,
+	mintSeconds = 10,
+	mintMost = 40,
 	-- The minigun wagon: how much of the train's ammo a shot takes at each level, how much more it does
-	-- than one of the game's own minigun, and the most shots its counter shows.
-	gunnerAmmo = { 1, 0.8, 0.6, 0.45, 0.3, 0.22, 0.16, 0.1 },
-	gunnerDamage = { 2, 2.8, 3.8, 5, 6.5, 8.5, 11, 14.5 },
+	-- than one of the game's own minigun, and the most shots its counter shows. The game's own does
+	-- gunnerPerSecond in a second. It always does at least gunnerOverGun times as much as the gun of the
+	-- player in its seat, and gunnerBoss times as much of it as that gun's counts on a boss.
+	gunnerAmmo = { 1.5, 1.25, 1, 0.8, 0.6, 0.45, 0.35, 0.25 },
+	gunnerDamage = { 3.2, 4.6, 6.3, 8.3, 10.8, 14, 18.5, 24 },
+	gunnerPerSecond = 186,
+	gunnerOverGun = 1.5,
+	gunnerBoss = 2,
 	gunnerMostShots = 9999,
 	-- The bomb wagon makes a pipe bomb from 1 ore in this time, and keeps so many. Its blast reaches
 	-- this far at each level, and breaks boulders from one of them on.
@@ -204,8 +229,9 @@ local values = {
 	bombDamage = 250,
 	boulderLevel = 3,
 	-- The medicine wagon turns this much wood into a first aid kit, in this time at each level, and
-	-- keeps so many.
+	-- keeps so many. A player can carry kitsCarried.
 	kitWood = 2,
+	kitsCarried = 3,
 	kitSeconds = { 30, 22, 16, 12, 9, 7, 5 },
 	kitsMost = 3,
 	-- how far the magnet wagon pulls at each level, how much farther with each further one, and how
@@ -234,13 +260,20 @@ local values = {
 	tipSeconds = 8,
 	-- how close to the train guns get more ammo, and how long an empty one takes to fill
 	ammoUnits = 300,
+	-- how close to the train players heal from its meds, and the share of their full health that is a second
+	mendNear = 300,
+	mendShare = 0.02,
 	ammoSeconds = 4,
-	-- the train's stockpile, where 10 fill an empty gun: what it starts with, the most it holds, what
-	-- each further player adds to that, and what 1 ore makes
+	-- the train's stockpile, where 10 fill an empty gun: what it starts with, the most it holds, and what 1
+	-- ore makes. All of it is for each player, so that everyone's share stays the same.
 	startAmmo = 200,
 	ammoMost = 200,
-	crewAmmo = 50,
 	ammoPerOre = 100,
+	-- the train's meds, where each one heals 1 health: the same numbers as for the ammo, with 1 wood
+	startMeds = 100,
+	medsMost = 100,
+	medsPerWood = 30,
+	medsPerLevel = 50,
 	-- how much of the train's ammo it takes to fill an empty gun
 	ammoPerFill = 10,
 	pickupUnits = 60,
@@ -272,7 +305,9 @@ local values = {
 	-- How many upgrades of the tools take a hit off trees and rocks. At each level: how many others a swing
 	-- also hits, and how close they have to be.
 	toolHits = 4,
-	toolOthers = { 0, 0, 0, 0, 0, 2, 4, 7, 11 },
+	-- the share of its wood or ore that a tree or rock leaves when a wide swing only took it along
+	spreadShare = 0.2,
+	toolOthers = { 0, 0, 0, 0, 0, 1, 2, 4, 6 },
 	toolSpreadUnits = { 280, 280, 280, 280, 280, 280, 320, 360, 400 },
 	-- how far in front of a player a wagon is set down
 	setDownUnits = 120,
@@ -291,19 +326,32 @@ local values = {
 	openSeconds = 4,
 	mobEverySeconds = 70,
 	mobLimit = 12,
-	-- how often enemies come over the edge of the canyon
-	edgeChance = 0.4,
+	-- how many tiles from the train and from every player an enemy appears that doesn't come over the edge of
+	-- the canyon
+	spawnTiles = 7,
+	-- where enemies that come over the edge of the canyon start: how far to the side of the route the search
+	-- for a place goes and in what steps, how high above the route it is at least and at most, and how often to try
+	ledgeFrom = 700,
+	ledgeTo = 2700,
+	ledgeStep = 100,
+	ledgeHigh = 550,
+	ledgeMost = 2200,
+	ledgeTries = 4,
+	-- up to how many players everyone has both the axe and the pickaxe
+	bothToolsMost = 2,
 	-- Packs of zombies come on their own, however many other enemies are around: how often at first and
 	-- at most, how much sooner at each level, and how many are in one
 	packSeconds = 85,
-	packLeastSeconds = 18,
+	packLeastSeconds = 22,
 	packSooner = 0.82,
 	packLeast = 1,
 	packMost = 9,
-	-- how often a pack goes for a player, wherever that one is, and not for the train, and how many
-	-- tiles away from everyone it at least appears then
+	-- From which level on, how often a pack is a swarm of weak ones, and how many times as big that is
+	swarmLevel = 3,
+	swarmShare = 0.25,
+	swarmSize = 1.8,
+	-- how often a pack goes for a player, wherever that one is, and not for the train
 	packHunts = 0.7,
-	packTiles = 2.5,
 	mostMobs = 28,
 	-- Squads that come for one player: how often one can come, how many are in it at most, how long
 	-- somebody has to stay within how many units to count as standing still, and how long somebody
@@ -313,6 +361,8 @@ local values = {
 	huntStillSeconds = 30,
 	huntStillUnits = 120,
 	huntCalmSeconds = 90,
+	-- how often one of them is a brute or a stomper
+	huntHeavy = 0.5,
 	-- with more players than crowdPlayers, there can be more enemies in all, bigger packs, and less time
 	-- between packs: by how many times as many players there are, to the power of crowdPower
 	crowdPlayers = 12,
@@ -328,12 +378,16 @@ local values = {
 	-- and from which level on
 	heavyShare = { 0.12, 0.6 },
 	heavyLevel = 1,
+	-- how many of the brutes that would come do. Smaller enemies take the place of the others
+	bruteShare = 0.8,
 	-- how long so many players take to bring one down when they shoot at it together, for one with a
 	-- health of 10
 	heavySeconds = 5,
 	heavyPlayers = 5,
 	-- the longest that a player takes for a smaller enemy with a health of 1
 	smallSeconds = 2,
+	-- and the shortest, which only the best guns get to
+	smallLeastSeconds = 0.4,
 	-- how long the bar of a big enemy stays after a hit, and how close one is that shows without it
 	barSeconds = 6,
 	barUnits = 700,
@@ -343,24 +397,92 @@ local values = {
 	stompWarnSeconds = 0.8,
 	stompUnits = 190,
 	stompDamage = 18,
+	-- The spitter: how far it spits, how long it shows where, how long the mud flies, how long it rests, how
+	-- far from where the mud lands it hits, and how much that hurts
+	spitUnits = 650,
+	spitAim = 0.6,
+	spitFlies = 0.9,
+	spitRest = 3.2,
+	spitReach = 130,
+	spitDamage = 9,
+	-- The duelist: how far it dashes, how long it shows where, how fast it goes, how long it rests, how
+	-- far ahead and to its sides a dash hits, how much that hurts, and how long it stands still after one
+	dashUnits = 640,
+	dashAim = 0.9,
+	dashSpeed = 1000,
+	dashRest = 4,
+	dashReach = 100,
+	dashWidth = 75,
+	dashDamage = 18,
+	dashTired = 1,
+	-- The harpooner: how far it throws, how long it shows where, how fast the harpoon is, how long it rests,
+	-- how close to its line the harpoon hits, and how much that hurts
+	harpoonUnits = 760,
+	harpoonAim = 1.1,
+	harpoonSpeed = 2600,
+	harpoonRest = 4.5,
+	harpoonReach = 40,
+	harpoonDamage = 10,
+	-- The pitcher, with the same numbers as the spitter
+	pitchUnits = 700,
+	pitchAim = 0.5,
+	pitchFlies = 0.55,
+	pitchRest = 2.6,
+	pitchReach = 80,
+	pitchDamage = 9,
+	-- The runner: from how far away it runs from side to side, how fast that changes, and how far it turns
+	-- away from its player, in degrees
+	weaveUnits = 1100,
+	weaveSpeed = 3.6,
+	weaveTurn = 55,
+	-- The hopper: how far it hops, how long it shows where, how fast it goes, how long it rests, how far
+	-- from where it lands that hurts, how much, and how long it stands still then
+	hopperUnits = 620,
+	hopperAim = 0.55,
+	hopperSpeed = 750,
+	hopperRest = 2.6,
+	hopperReach = 85,
+	hopperDamage = 9,
+	hopperTired = 0.5,
+	-- The digger, with the same numbers
+	digUnits = 1300,
+	digAim = 1,
+	digRest = 5,
+	digReach = 85,
+	digDamage = 12,
+	digTired = 0.6,
+	-- The drummer: how far from players it stands, how often it drums, how far that reaches, how much
+	-- faster it makes the others, and for how long
+	drumStands = 620,
+	drumSeconds = 4,
+	drumUnits = 900,
+	drumPace = 1.35,
+	drumLasts = 4.5,
+	-- Snipers: how often one comes, how many there can be at most without a crowd, how long the laser
+	-- follows a player, how long it then holds still before the shot, how long the sniper rests, how far it
+	-- sees, how close to the laser the shot hits, and how much that hurts
+	snipeSeconds = 34,
+	snipersMost = 3,
+	snipeAimSeconds = 1.3,
+	snipeHoldSeconds = 0.4,
+	snipeRestSeconds = 3,
+	snipeTiles = 20,
+	snipeReach = 38,
+	snipeDamage = 26,
 	-- Those on the rim: how often one comes, and how many there can be at most without a crowd
 	perchSeconds = 34,
 	perchesMost = 3,
-	snipeAimSeconds = 1.7,
-	snipeFireSeconds = 0.35,
-	snipeRestSeconds = 3.5,
-	snipeTiles = 16,
 	rocketAimSeconds = 1.4,
 	rocketRestSeconds = 6,
-	rocketTiles = 16,
+	rocketTiles = 18,
 	rocketSpeed = 1100,
 	-- how far from it a rocket hurts, and how much
 	rocketUnits = 240,
 	rocketDamage = 32,
 	-- Drones: how often one comes, how many there can be at most without a crowd, how far from everyone
 	-- one gives up, and how often one leaves gold
-	droneSeconds = 30,
-	dronesMost = 4,
+	droneSeconds = 38,
+	dronesMost = 3,
 	droneUnits = 4500,
 	droneGold = 0.5,
 	-- how loud its rotors and its motor are
@@ -368,9 +490,10 @@ local values = {
 	droneMotor = 0.3,
 	-- how much they are pushed up each second, against gravity
 	droneLift = 400,
-	-- how much of its health each rotor has, how fast one starts to fall, how
+	-- how much of its health each rotor has, how much it loses with the first one, how fast one starts to fall, how
 	-- fast it tumbles and spins then, in radians per second, and its blast
-	droneRotor = 0.3,
+	droneRotor = 0.12,
+	droneLoss = 0.45,
 	droneDrop = 200,
 	droneTumble = 4,
 	droneSpin = 9,
@@ -378,37 +501,83 @@ local values = {
 	droneCrashDamage = 14,
 	droneShotUnits = 1100,
 	droneShotSpeed = 1100,
-	droneShotDamage = 7,
+	droneShotDamage = 6,
 	droneShots = 3,
 	droneAimSeconds = 0.6,
 	droneRestSeconds = 2.6,
 	droneBombSeconds = 4.5,
 	droneBombUnits = 190,
-	droneBombDamage = 24,
+	droneBombDamage = 20,
 	-- Which enemies each land has besides zombies, brutes, and Railbreakers, and how often they come: 1 is
 	-- as often as their own numbers say, and those that aren't in the list never come there. A squad has
 	-- healers too, and drone is for all drones.
 	foes = {
-		forest = { thief = 1, bandit = 1.5, squad = 1.4, gunner = 1.5 },
-		desert = { bandit = 1, squad = 0.8, bomber = 2, sniper = 1.6 },
-		snow = { thief = 1, frost = 2.4, stomper = 1.6 },
-		jungle = { bomber = 1.5, gunner = 1.3, stomper = 1.2 },
-		autumn = { thief = 1.5, bandit = 1, squad = 1, rocketeer = 1 },
-		savanna = { bandit = 1, squad = 1, drone = 1.4 },
-		crystal = { thief = 0.7, frost = 1.6, drone = 1.1, sniper = 1.4 },
-		ash = { bomber = 1, fire = 2.4, drone = 1.6, rocketeer = 1.2 },
+		forest = {
+			runner = 1,
+			pitcher = 1,
+			drummer = 0.7,
+			thief = 1,
+			bandit = 1.5,
+			squad = 1.4,
+			gunner = 1.5,
+		},
+		desert = {
+			runner = 1,
+			digger = 1.3,
+			bandit = 1,
+			squad = 0.8,
+			bomber = 2,
+			sniper = 1.6,
+		},
+		snow = { hopper = 1, pitcher = 1.2, thief = 1, frost = 2, stomper = 1.6 },
+		jungle = {
+			hopper = 1.1,
+			drummer = 1.3,
+			pitcher = 1.2,
+			bomber = 1.5,
+			gunner = 1.3,
+			stomper = 1.2,
+		},
+		autumn = {
+			pitcher = 1.2,
+			digger = 1,
+			runner = 0.7,
+			thief = 1.5,
+			bandit = 1,
+			squad = 1,
+			rocketeer = 1,
+		},
+		savanna = { runner = 1.5, drummer = 1.3, digger = 0.7, bandit = 1, squad = 1, drone = 1.4 },
+		crystal = {
+			hopper = 1,
+			digger = 1.2,
+			thief = 0.7,
+			frost = 1.6,
+			drone = 1.1,
+			sniper = 1.4,
+		},
+		ash = {
+			runner = 1.1,
+			digger = 0.7,
+			bomber = 1,
+			fire = 2.4,
+			drone = 1.6,
+			rocketeer = 1.2,
+		},
+		swamp = { hopper = 1.4, drummer = 1, spitter = 1, stomper = 1.3, bomber = 0.6 },
+		blossom = { runner = 1, hopper = 0.8, duelist = 1, squad = 0.8, sniper = 1.2 },
+		oasis = { digger = 1.1, pitcher = 1.1, harpooner = 1, thief = 0.8, gunner = 1.1 },
 	},
 	-- how many tiles before a fork of the canyon players are told about it
 	forkTiles = 25,
 	-- Tiers of zombies, bandits, and gunners: the level each one starts at, and how many times as much
 	-- health, damage, and speed it has as the first
 	tierLevels = { 0, 2, 4, 7, 11, 16 },
-	tierHealth = { 0.8, 0.9, 1.05, 1.25, 1.5, 1.8 },
+	tierHealth = { 0.8, 0.9, 1.05, 1.2, 1.3, 1.4 },
 	tierHarm = { 1, 1.05, 1.1, 1.15, 1.2, 1.3 },
 	tierPace = { 1, 1.05, 1.1, 1.16, 1.22, 1.3 },
-	-- Frost and fire: the share of a pack that has either, how fast players with frost still are and for
-	-- how long, and how much fire hurts each second and for how long
-	elementShare = 0.18,
+	-- Frost and fire: how fast players with frost still are and for how long, and how much fire hurts each
+	-- second and for how long
 	frostPace = 0.55,
 	frostSeconds = 4,
 	fireDamage = 4,
@@ -492,6 +661,18 @@ local values = {
 	-- an enemy that stays within this many units for this long, with nobody close, is stuck
 	trappedUnits = 120,
 	trappedSeconds = 15,
+	-- An enemy that gets no closer to a player above it by climbGain in climbSeconds hops up to a ledge on
+	-- the way. It is this much higher at least and at most.
+	climbSeconds = 2,
+	climbGain = 60,
+	climbLeast = 40,
+	climbMost = 340,
+	-- one that swims for this long goes to the closest dry ground, and is put there after swimMost
+	swimSeconds = 4,
+	swimMost = 10,
+	-- how long a thief runs with what it took at least, and how far from every player it has to be to get away
+	thiefSeconds = 20,
+	thiefUnits = 1500,
 	-- one this far from everyone and the train is left behind when it doesn't get closer by strayGain in
 	-- this time, and comes back near the train
 	strayUnits = 1700,
@@ -502,7 +683,10 @@ local values = {
 	wedgeReach = 62,
 	wedgeUnits = 40,
 	wedgeSeconds = 4,
+	-- how much more health enemies have with each level, and with each one after healthSlowLevel
 	healthPerLevel = 0.06,
+	healthPerLevelLate = 0.02,
+	healthSlowLevel = 9,
 	-- how much harder enemies hit with each level, and the most, as a multiple
 	harmPerLevel = 0.05,
 	harmMost = 1.6,
@@ -519,6 +703,14 @@ local values = {
 	leapUp = 260,
 	leapSeconds = 2.5,
 	bossTiles = 40,
+	-- one boss out of so many is a giant. It lasts for giantSeconds while one player always hits it, each
+	-- further player adds the share giantMore of that, and it leaves so much gold
+	giantEvery = 3,
+	giantSeconds = 36,
+	giantMore = 0.5,
+	giantGold = 8,
+	-- how far from the track the edge of the canyon can be for the Rim Crawler to come
+	rimUnits = 2600,
 	-- how often the train earns gold for its next upgrade, and how much when it has them all
 	payTiles = 25,
 	payLeast = 10,
@@ -533,7 +725,7 @@ local values = {
 	-- a player without a character for this long only watches
 	awaySeconds = 20,
 	crewPace = 0.65,
-	crewFastestSecondsPerTile = 4.1,
+	crewFastestSecondsPerTile = 2.5,
 	-- how long before a stop players hear about it
 	stopNoticeSeconds = 20,
 	crewMobs = 0.5,
@@ -541,7 +733,7 @@ local values = {
 	crewHeavyHealth = 0.04,
 	-- how many more hits trees and rocks take
 	crewHits = 0.08,
-	crewChests = 0.2,
+	crewChests = 0.1,
 	crewResources = 0.06,
 	crewCraft = 0.15,
 }
@@ -551,17 +743,19 @@ local FIXED = { "tileUnits", "ribbon", "pieceUnits", "slopeUnits", "wagonSpacing
 -- Something is divided by these, or happens each time that much has gone by.
 local ABOVE_ZERO = {
 	"ammoMost",
+	"medsMost",
 	"bossTiles",
 	"bossSeconds",
 	"bossAim",
 	"bridgeCost",
 	"chestEvery",
 	"easeShare",
+	"giantEvery",
+	"giantSeconds",
 	"ownRamp",
 	"payTiles",
 	"rockOre",
-	"trackCostTiles",
-	"speedupPerLevel",
+	"speedMost",
 	"tilesPerLevel",
 	"treeWood",
 }

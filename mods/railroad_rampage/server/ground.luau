@@ -49,6 +49,17 @@ end
 
 local SAMPLES = { { 0, 0 }, { 50, 50 }, { 50, -50 }, { -50, 50 }, { -50, -50 } }
 
+-- Whether one of the land's own trees stands on a square around (x, y), with ground at height z.
+function Ground.wooded(x: number, y: number, z: number): boolean
+	for _, s in SAMPLES do
+		local _, inside = Ground.at(x + s[1], y + s[2], z)
+		if inside and Ground.tree(x + s[1], y + s[2], z) then
+			return true
+		end
+	end
+	return false
+end
+
 -- The ground of a square around (x, y): its middle height, its lowest, and whether a tree or
 -- something else tall stands on it. nil where the ground isn't solid.
 function Ground.square(x: number, y: number, near: number): (number?, number?, boolean?)
@@ -69,6 +80,24 @@ function Ground.square(x: number, y: number, near: number): (number?, number?, b
 	return mid, heights[1], tall or heights[#heights] - mid > 50
 end
 
+-- Where the ground was changed, in cubes this big: the box around what has to be put back in each.
+local CUBE = 1000
+local changed: { [string]: { lo: Vector3, hi: Vector3 } } = {}
+-- a change goes farther than the radius of its brush: this many times as far, and this much on top
+local PAST, EDGE = 1.6, 100
+
+-- Keeps in mind that the ground within a radius of a point changed, or may have.
+function Ground.changed(at: Vector3, radius: number)
+	local k = `{at.x // CUBE} {at.y // CUBE} {at.z // CUBE}`
+	local c, r = changed[k], radius * PAST + EDGE
+	local lo, hi = at - Vector3(r, r, r), at + Vector3(r, r, r)
+	if c then
+		lo = Vector3(math.min(lo.x, c.lo.x), math.min(lo.y, c.lo.y), math.min(lo.z, c.lo.z))
+		hi = Vector3(math.max(hi.x, c.hi.x), math.max(hi.y, c.hi.y), math.max(hi.z, c.hi.z))
+	end
+	changed[k] = { lo = lo, hi = hi }
+end
+
 local function stroke(mode, at: Vector3, radius: number, set: any, normal: Vector3?): boolean
 	local world = Terrain.world
 	if not world then
@@ -81,7 +110,35 @@ local function stroke(mode, at: Vector3, radius: number, set: any, normal: Vecto
 	for key, value in set or {} do
 		e[key] = value
 	end
+	Ground.changed(at, radius)
 	return e:Apply(at, normal or UP, world)
+end
+
+-- Puts one changed place back to how the land was made, trees too. It leaves places alone where
+-- busy(point, radius) is true. Returns whether there was one to put back.
+function Ground.mend(busy: (Vector3, number) -> boolean): boolean
+	local world = Terrain.world
+	for k, c in changed do
+		local at, radius = (c.lo + c.hi) / 2, c.lo:Dist(c.hi) / 2
+		if world and not busy(at, radius) then
+			changed[k] = nil
+			local e = TerrainEditor()
+			e.mode = MODE.Wipe
+			e.radius = math.ceil(radius)
+			e:Apply(at, UP, world)
+			return true
+		end
+	end
+	return false
+end
+
+-- How many places are changed and not put back yet.
+function Ground.changes(): number
+	local n = 0
+	for _ in changed do
+		n += 1
+	end
+	return n
 end
 
 local function paint(p, radius: number, color)
@@ -99,8 +156,15 @@ function Ground.onMark(fn)
 	onMark = fn
 end
 
+-- whether fights leave marks: a bomb can still be in the air when a run ends
+local marks = false
+
+function Ground.allowMarks()
+	marks = true
+end
+
 function Ground.blood(p, radius: number)
-	if not State.rule().blood then
+	if not marks or not State.rule().blood then
 		return
 	end
 	if onMark then
@@ -113,6 +177,9 @@ end
 
 -- A burnt hole, wider than it is deep.
 function Ground.crater(p, radius: number, depth: number)
+	if not marks then
+		return
+	end
 	local z = Ground.at(p.x, p.y, p.z)
 	if z and p.z - z <= radius then
 		stroke(MODE.Dig, Vector3(p.x, p.y, z + radius - depth), radius)
@@ -122,6 +189,9 @@ end
 
 -- Blackens the ground and the track around a point. z is the ground's height there, if known.
 function Ground.scorch(p, radius: number, z: number?)
+	if not marks then
+		return
+	end
 	if onMark then
 		onMark(p, radius, "soot")
 	end
@@ -252,6 +322,36 @@ end
 function Ground.water(): number?
 	local water = Environment.water
 	return water and water.waterHeight
+end
+
+-- how far to look for dry ground, how far apart, and how high above the water it has to be
+local SHORE, SHORE_STEP, DRY = 1600, 80, 25
+
+-- The dry ground that is the least of a detour for a swimmer at p on its way to a goal, or nil.
+function Ground.shore(p, goal): Vector3?
+	local water = Ground.water()
+	if not water then
+		return nil
+	end
+	local best, least = nil, math.huge
+	for i = 0, 15 do
+		local a = i * math.pi / 8
+		for far = SHORE_STEP, SHORE, SHORE_STEP do
+			local x, y = p.x + math.cos(a) * far, p.y + math.sin(a) * far
+			local z, inside = Ground.at(x, y, water + 60)
+			if not z or inside then
+				-- a wall, or ground that isn't there yet
+				break
+			elseif z > water + DRY then
+				local way = far + math.sqrt((x - goal.x) ^ 2 + (y - goal.y) ^ 2)
+				if way < least then
+					best, least = Vector3(x, y, z), way
+				end
+				break
+			end
+		end
+	end
+	return best
 end
 
 function Ground.setWater(z: number)
@@ -391,6 +491,8 @@ end
 -- Puts back all of the ground that was dug and painted, and the trees.
 function Ground.reset()
 	resets += 1
+	marks = false
+	changed, stretches = {}, {}
 	local world = Terrain.world
 	if world and world.hasEdits then
 		world:ClearEdits()

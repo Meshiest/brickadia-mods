@@ -132,6 +132,53 @@ def('tree_violet', p =>
 		.dome(0, 0, 80, [38, 34, 36, 40], 50, [[158, 108, 216], [130, 84, 190], [158, 108, 216], [186, 140, 236]])
 );
 
+const WILLOW = [[92, 134, 72], [70, 108, 60], [112, 152, 84]];
+def('tree_willow', p =>
+	p
+		.pole(0, 0, 0, 10, 46, C.bark)
+		.taper(0, 0, 46, 50, 40, 30, WILLOW[1])
+		.dome(0, 0, 76, [40, 36, 38, 40], 34, [WILLOW[0], WILLOW[2], WILLOW[0], WILLOW[1]])
+);
+const SWAMP = [[74, 104, 56], [58, 86, 48], [92, 122, 66]];
+def('tree_mangrove', p => {
+	p.pole(0, 0, 0, 10, 70, [92, 74, 56]);
+	// roots like stilts
+	for (const [i, [a, b]] of [[1, 0], [0, 1], [-1, 0], [0, -1]].entries())
+		p.shape('PB_DefaultMicroRamp', 24 * a, 24 * b, 0, a ? 14 : 5, a ? 5 : 14, 16, [92, 74, 56], i);
+	p.octo(0, 0, 70, 50, 18, SWAMP[1]).dome(0, 0, 88, [44, 48, 40, 46], 26, [SWAMP[0], SWAMP[1], SWAMP[2], SWAMP[0]]);
+});
+const CHERRY = [[240, 172, 196], [222, 140, 172], [250, 198, 214]];
+const CHERRY_BARK = [88, 62, 56];
+def('tree_cherry', p =>
+	p
+		.pole(0, 0, 0, 10, 54, CHERRY_BARK)
+		.octo(0, 0, 54, 50, 24, CHERRY[1])
+		.dome(0, 0, 78, [46, 42, 44, 48], 40, [CHERRY[0], CHERRY[2], CHERRY[0], CHERRY[1]])
+);
+def('tree_cherry_b', p =>
+	p
+		.pole(0, 0, 0, 10, 72, CHERRY_BARK)
+		.dome(-28, 8, 38, 18, 24, CHERRY[2])
+		.octo(0, 0, 72, 40, 20, CHERRY[0])
+		.dome(0, 0, 92, [36, 40, 38, 32], 40, [CHERRY[2], CHERRY[0], CHERRY[1], CHERRY[0]])
+);
+const PALM = [[84, 152, 62], [62, 126, 54]];
+const PALM_BARK = [[154, 122, 82], [136, 106, 70]];
+const palm = (p, lean, tall) => {
+	const x = [0, lean, 2 * lean];
+	x.forEach((at, i) => p.pole(at, 0, i * tall, 10, tall, PALM_BARK[i % 2]));
+	const [cx, top] = [x[2], 3 * tall];
+	p.octo(cx, 0, top, 10, 20, PALM[1]);
+	// two rows of leaves that droop to all sides
+	for (const [i, [a, b]] of [[1, 0], [0, 1], [-1, 0], [0, -1]].entries()) {
+		p.shape('PB_DefaultMicroRamp', cx + 36 * a, 36 * b, top, a ? 26 : 9, a ? 9 : 26, 10, PALM[1], i);
+		p.shape('PB_DefaultMicroWedgeCorner', cx + 24 * (a - b), 24 * (a + b), top + 6, 14, 14, 7, PALM[0], i);
+	}
+	p.cone(cx, 0, top + 20, 10, 12, PALM[0]);
+};
+def('tree_palm', p => palm(p, 4, 38));
+def('tree_palm_b', p => palm(p, -3, 32));
+
 // Rocks have a face of ore and shards of it at the foot, so players can tell them from
 // boulders.
 const rock = (name, body, dark) => {
@@ -266,15 +313,22 @@ def('sleeper', p =>
 	})
 );
 
-// The name of the player who places track, above the preview.
-def('placer', p => nameTag(p, 0, 0, 0, 12));
-
-// Shows where the next piece of track ends. The server colors it.
-def('ghost', p =>
-	p
-		.shape('PB_DefaultPole', 0, 0, 0, 22, 22, 2, C.white, 0, { material: 'BMC_Hologram', components: interact() })
-		.shape('PB_DefaultPole', 0, 0, 4, 12, 12, 3, C.white, 0, { material: 'BMC_Glow', components: interact() })
-);
+// Shows a player's next piece of track, and their name above it. It is an entity of its own, so that several
+// can be in the same place. The server moves its far end, joins the rails, and colors them.
+def('ghost', p => {
+	for (const x of [0, 100])
+		for (const y of [-34, 34])
+			p.put({
+				asset: 'B_RailMount',
+				position: [x, y, 0],
+				color: C.white,
+				material: 'BMC_Hologram',
+				indestructible: true,
+				collision: false,
+				components: [{ type: 'BrickComponentType_Internal_RailMount', data: { DetectionRange: 0 } }],
+			});
+	nameTag(p, 100, 0, 90, 12, true);
+});
 
 // All of what a stretch of bridge fills in: flat inside of the bright edge, and sloping off around it. The
 // server colors it.
@@ -362,11 +416,6 @@ const limbs = ({ arm, wrist, hand, leg, ankle, shoe }) =>
 			.flatMap(([slot, part]) => [[`${slot}_L`, part], [`${slot}_R`, part]])
 	);
 const INK = [38, 38, 44];
-// The hat colors of the tiers, which are those of the guns' rarities. One spawn for each tier.
-const TIERS = [[244, 244, 244], [53, 194, 74], [36, 120, 255], [162, 59, 224], [255, 179, 0], [255, 36, 36]];
-const tiers = (name, hat, parts, data, around) =>
-	TIERS.forEach((color, i) => bot(`${name}_${i + 1}`, { ...parts, Hat: hat(color) }, data, around));
-const cap = color => ['PPD_Hat_Hooded_Cap', [color]];
 bot(
 	'thief',
 	{
@@ -403,7 +452,12 @@ const zombie = (skin, shirt, tie) => ({
 	Hand_R: ['PPD_Skeleton_Hand', [C.bone]],
 	Ankle_L: ['PPD_Default_Ankle', [skin]],
 });
-tiers('zombie', cap, zombie(ROT, [150, 156, 150], [122, 40, 36]), { BotName: 'Zombie', BotScale: 1 });
+[
+	{ shirt: [150, 156, 150], tie: [122, 40, 36], more: { Hat: ['PPD_Hair_Quiff', [[70, 52, 38]]] } },
+	{ shirt: [126, 140, 158], tie: [52, 60, 92], more: {} },
+	{ shirt: [168, 158, 132], tie: [66, 84, 58], more: { Glasses: ['PPD_NerdGlasses', [INK]] } },
+	{ shirt: [146, 118, 118], tie: [60, 46, 66], more: { Hat: ['PPD_Bob_Cut', [[128, 108, 82]]] } },
+].forEach(({ shirt, tie, more }, i) => bot(`zombie_${i + 1}`, { ...zombie(ROT, shirt, tie), ...more }, { BotName: 'Zombie', BotScale: 1 }));
 bot('frost', { ...zombie([132, 206, 246], [214, 238, 252], [40, 92, 190]), Hat: ['PPD_Hair_Quiff', [[240, 250, 255]]] }, { BotName: 'Frost Zombie', BotScale: 1.1 });
 bot('fire', { ...zombie([226, 74, 22], [64, 26, 18], [255, 190, 30]), Hat: ['PPD_Hair_Quiff', [[255, 150, 20]]] }, { BotName: 'Fire Zombie', BotScale: 1 });
 const OGRE = [86, 132, 78];
@@ -459,13 +513,26 @@ const perched = (coat, hat) => ({
 		shoe: ['PPD_Boot', [INK]],
 	}),
 });
-bot('sniper', perched([112, 104, 78], ['PPD_Hat_Hooded_Cap', [[112, 104, 78]]]), { BotName: 'Sniper', BotScale: 1.1 });
+// on a hunting stand: four posts, a floor with a low wall around it, a roof, and a ladder
+bot('sniper', perched([112, 104, 78], ['PPD_Hat_Hooded_Cap', [[112, 104, 78]]]), { BotName: 'Sniper', BotScale: 1.1 }, p => {
+	const [dark, plank] = [[84, 64, 46], [122, 94, 66]];
+	for (const x of [-45, 45]) for (const y of [-45, 45]) p.box(x, y, -200, 5, 5, 152, dark);
+	p.box(0, 0, -8, 40, 40, 4, plank);
+	for (const s of [-1, 1]) {
+		p.box(0, 45 * s, -100, 40, 5, 4, dark).box(45 * s, 0, -100, 5, 40, 4, dark);
+		p.box(0, 45 * s, -8, 40, 5, 16, plank);
+	}
+	p.box(45, 0, -8, 5, 40, 16, plank);
+	p.box(0, 0, 104, 60, 60, 4, dark).box(0, 0, 112, 40, 40, 4, plank);
+	for (const y of [-15, 15]) p.box(-55, y, -200, 5, 5, 106, [150, 122, 88]);
+	for (let z = -180; z <= 0; z += 24) p.box(-55, 0, z, 5, 10, 4, [150, 122, 88]);
+});
 bot('rocketeer', perched(C.red, ['PPD_DivingHelmet', [C.red, C.iron, C.glass]]), { BotName: 'Rocketeer', BotScale: 1.3 });
 const DENIM = [62, 70, 98];
-tiers(
+bot(
 	'bandit',
-	cap,
 	{
+		Hat: ['PPD_Hair_Ducktail', [[58, 42, 32]]],
 		Torso: ['PPD_Default_Torso', [[196, 178, 140]], 'PDD_Generic_Blank'],
 		Torso_Accessory: ['PPD_Jacket', [C.bark, C.woodPale]],
 		Head: ['PPD_Default_Head', [C.bone], 'PDD_Face_Neutral_Eyebrows'],
@@ -506,10 +573,10 @@ bot(
 // a soldier behind sandbags, which go down into uneven ground
 const OLIVE = [92, 98, 62];
 const SAND = [[186, 164, 120], [172, 150, 108], [198, 176, 134]];
-tiers(
+bot(
 	'gunner',
-	color => ['PPD_DivingHelmet', [color, C.iron, INK, C.yellow]],
 	{
+		Hat: ['PPD_DivingHelmet', [OLIVE, C.iron, INK, C.yellow]],
 		Torso: ['PPD_Default_Torso', [OLIVE], 'PDD_Generic_Blank'],
 		Torso_Accessory: ['PPD_ChestHarness', [INK, C.brass]],
 		Head: ['PPD_Default_Head', [C.bone], 'PDD_Face_Neutral_Eyebrows'],
@@ -571,6 +638,183 @@ bot(
 		}),
 	},
 	{ BotName: 'Railbreaker', BotScale: 3 }
+);
+
+// Those that live in only one of the lands. A toad of a man from the swamp, in waders:
+const TOAD = [[104, 128, 66], [178, 176, 112]];
+bot(
+	'spitter',
+	{
+		Torso: ['PPD_Default_Torso', [TOAD[0]], 'PDD_Generic_Blank'],
+		Torso_Accessory: ['PPD_Waders', [[84, 72, 48], [84, 72, 48], C.bark]],
+		Head: ['PPD_Head_Egg', [TOAD[0]], 'PDD_Face_Neutral'],
+		...limbs({
+			arm: ['PPD_Sleeveless_Arm', [TOAD[0]]],
+			wrist: ['PPD_Default_Wrist', [TOAD[0]]],
+			hand: ['PPD_Default_Hand', [TOAD[1]]],
+			leg: ['PPD_Default_Leg', [[84, 72, 48]]],
+			ankle: ['PPD_BaggyAnkle', [[84, 72, 48], C.bark]],
+			shoe: ['PPD_Paw', [TOAD[0], TOAD[1]]],
+		}),
+	},
+	{ BotName: 'Spitter', BotScale: 1.25 }
+);
+// a swordsman in a long coat:
+const PLUM = [104, 44, 74];
+bot(
+	'duelist',
+	{
+		Torso: ['PPD_Default_Torso', [C.white], 'PDD_Torso_Peacoat'],
+		Torso_Accessory: ['PPD_Jacket', [PLUM, INK]],
+		Belt_Accessory: ['PPD_PrizefighterBelt', [INK, C.brass]],
+		Head: ['PPD_Default_Head', [C.bone], 'PDD_Face_Neutral_Eyebrows'],
+		Hat: ['PPD_Hair_Ducktail', [INK]],
+		...limbs({
+			arm: ['PPD_Default_Arm', [PLUM]],
+			wrist: ['PPD_Default_Wrist', [PLUM]],
+			hand: ['PPD_Default_Hand', [C.bone]],
+			leg: ['PPD_Default_Leg', [INK]],
+			ankle: ['PPD_Default_Ankle', [INK]],
+			shoe: ['PPD_Boot', [PLUM]],
+		}),
+	},
+	{ BotName: 'Duelist', BotScale: 1.1 }
+);
+// a fisher with an angler's hat and one wooden leg:
+const SEA = [52, 96, 110];
+bot(
+	'harpooner',
+	{
+		Torso: ['PPD_Striped_Torso', [C.white, SEA], 'PDD_Generic_Blank'],
+		Torso_Accessory: ['PPD_ChestHarness', [C.bark, C.brass]],
+		Head: ['PPD_Default_Head', [[176, 124, 86]], 'PDD_Face_Neutral_Eyebrows'],
+		Hat: ['PPD_Hat_Angler', [[186, 166, 118], SEA]],
+		...limbs({
+			arm: ['PPD_Striped_Sleeveless_Arm', [C.white, SEA]],
+			wrist: ['PPD_Default_Wrist', [[176, 124, 86]]],
+			hand: ['PPD_Default_Hand', [[176, 124, 86]]],
+			leg: ['PPD_Default_Leg', [SEA]],
+			ankle: ['PPD_Default_Ankle', [SEA]],
+			shoe: ['PPD_Boot', [C.bark]],
+		}),
+		Leg_L: ['PPD_Peg_Leg', [C.wood, C.bark]],
+	},
+	{ BotName: 'Harpooner', BotScale: 1.15 }
+);
+// Those that come with the zombies. A runner in shorts and a headband:
+const SKIN = [112, 148, 96];
+bot(
+	'runner',
+	{
+		Torso: ['PPD_Thin_Striped_Torso', [[232, 126, 36], C.white], 'PDD_Generic_Blank'],
+		Head: ['PPD_Default_Head', [SKIN], 'PDD_Face_Neutral'],
+		Hat: ['PPD_Hair_Ducktail', [[64, 48, 36]]],
+		...limbs({
+			arm: ['PPD_Sleeveless_Arm', [SKIN]],
+			wrist: ['PPD_Default_Wrist', [C.white]],
+			hand: ['PPD_Default_Hand', [SKIN]],
+			leg: ['PPD_Default_Leg', [INK]],
+			ankle: ['PPD_Default_Ankle', [SKIN]],
+			shoe: ['PPD_Default_Shoe', [[232, 126, 36]]],
+		}),
+	},
+	{ BotName: 'Runner', BotScale: 0.9 }
+);
+// a small one with ears and the legs of a hare:
+const FUR = [128, 130, 134];
+bot(
+	'hopper',
+	{
+		Torso: ['PPD_Default_Torso', [FUR], 'PDD_Generic_Blank'],
+		Head: ['PPD_Head_Egg', [FUR], 'PDD_Face_Neutral_Eyebrows'],
+		Hat: ['PPD_MouseEars', [FUR, [92, 94, 98]]],
+		...limbs({
+			arm: ['PPD_Sleeveless_Arm', [FUR]],
+			wrist: ['PPD_Default_Wrist', [FUR]],
+			hand: ['PPD_Paw', [[186, 188, 192], FUR]],
+			leg: ['PPD_DigitigradeLeg', [FUR]],
+			ankle: ['PPD_DigitigradeAnkle', [FUR]],
+			shoe: ['PPD_Paw', [[186, 188, 192], FUR]],
+		}),
+	},
+	{ BotName: 'Hopper', BotScale: 0.75 }
+);
+// a baseball player:
+const TEAM = [40, 72, 148];
+bot(
+	'pitcher',
+	{
+		Torso: ['PPD_Thin_Striped_Torso', [C.white, TEAM], 'PDD_Generic_Blank'],
+		Belt_Accessory: ['PPD_PrizefighterBelt', [INK, C.brass]],
+		Head: ['PPD_Default_Head', [SKIN], 'PDD_Face_Neutral_Eyebrows'],
+		Hat: ['PPD_Hat_Hooded_Cap', [TEAM]],
+		...limbs({
+			arm: ['PPD_Default_Arm', [C.white]],
+			wrist: ['PPD_Default_Wrist', [SKIN]],
+			hand: ['PPD_Default_Hand', [SKIN]],
+			leg: ['PPD_Default_Leg', [C.white]],
+			ankle: ['PPD_Default_Ankle', [TEAM]],
+			shoe: ['PPD_Default_Shoe', [INK]],
+		}),
+		Hand_L: ['PPD_RiotGauntlet', [C.bark, C.bark, C.bark]],
+	},
+	{ BotName: 'Pitcher', BotScale: 0.95 }
+);
+// a miner who has been below for too long:
+bot(
+	'digger',
+	{
+		Torso: ['PPD_Checkered_Torso', [[132, 52, 40], [84, 34, 28]], 'PDD_Generic_Blank'],
+		Torso_Accessory: ['PPD_Waders', [[66, 74, 96], [66, 74, 96], INK]],
+		Head: ['PPD_Default_Head', [[150, 140, 126]], 'PDD_Face_Neutral'],
+		Hat: ['PPD_DivingHelmet', [C.yellow, C.iron, C.glass, C.yellow]],
+		...limbs({
+			arm: ['PPD_Default_Arm', [[132, 52, 40]]],
+			wrist: ['PPD_Default_Wrist', [[132, 52, 40]]],
+			hand: ['PPD_Default_Hand', [C.bark]],
+			leg: ['PPD_Default_Leg', [[66, 74, 96]]],
+			ankle: ['PPD_BaggyAnkle', [[66, 74, 96], C.bark]],
+			shoe: ['PPD_Boot', [C.bark]],
+		}),
+	},
+	{ BotName: 'Digger', BotScale: 0.95 }
+);
+// one in the red coat of a marching band:
+bot(
+	'drummer',
+	{
+		Torso: ['PPD_Default_Torso', [[172, 32, 36]], 'PDD_Generic_Blank'],
+		Torso_Accessory: ['PPD_ChestHarness', [C.white, C.brass]],
+		Pack_Accessory: ['PPD_OldRadio', [C.white, [172, 32, 36], C.brass, C.brass]],
+		Shoulder_Accessory_L: ['PPD_ShoulderGuard', [C.brass, C.brass]],
+		Shoulder_Accessory_R: ['PPD_ShoulderGuard', [C.brass, C.brass]],
+		Head: ['PPD_Default_Head', [SKIN], 'PDD_Face_Neutral_Eyebrows'],
+		Hat: ['PPD_Hat_Hooded_Cap', [[172, 32, 36]]],
+		...limbs({
+			arm: ['PPD_Default_Arm', [[172, 32, 36]]],
+			wrist: ['PPD_Default_Wrist', [C.white]],
+			hand: ['PPD_Default_Hand', [C.white]],
+			leg: ['PPD_Default_Leg', [C.white]],
+			ankle: ['PPD_Default_Ankle', [INK]],
+			shoe: ['PPD_Boot', [INK]],
+		}),
+	},
+	{ BotName: 'Drummer', BotScale: 1.1 }
+);
+// where they strike. One brick that goes deep, so that rough ground doesn't hide it
+const zone = (name, shape, hx, hy) =>
+	def(`zone_${name}`, p => p.shape(shape, 0, 0, -60, hx, hy, 42, [255, 0, 0], 0, { material: 'BMC_Hologram', collision: false }));
+zone('spit', 'PB_DefaultPole', 130, 130);
+zone('stone', 'PB_DefaultPole', 80, 80);
+zone('hop', 'PB_DefaultPole', 85, 85);
+zone('dig', 'PB_DefaultPole', 85, 85);
+zone('dash', 'PB_DefaultMicroBrick', 320, 60);
+zone('harpoon', 'PB_DefaultMicroBrick', 380, 26);
+def('stone', p => p.shape('PB_DefaultOcto', 0, 0, 0, 10, 10, 8, C.stoneDark, 0, { collision: false }));
+def('mud', p =>
+	p
+		.shape('PB_DefaultOcto', 0, 0, 0, 15, 15, 10, C.bark, 0, { collision: false })
+		.shape('PB_DefaultMicroBrick', 0, 0, 20, 8, 8, 4, [116, 96, 58], 0, { collision: false })
 );
 
 // Drones: a body with an eye on each side, four rotors on arms, and a gun or a bomb below. Only shots hit

@@ -6,8 +6,9 @@
 -- fires, and reserve how much of that a player has, for a gun with ammo of its own. magazine is how many
 -- shots the game's own version holds, or nil for one that fires its whole reserve. A gun's perSecond is
 -- how much that version does in a second, with its reloads, and a rarity's is how much any gun of it does.
--- Its cost is how many times as much each of its upgrades costs. A rarity's magazine is how many times as many shots its guns hold,
--- and damage is how much stronger the team's bombs and tools are for it.
+-- Its boost is how many times as much it does as the others of its rarity, or nil for as much. Its cost
+-- is how many times as much each of its upgrades costs. A rarity's magazine is how many times as many
+-- shots its guns hold, and damage is how much stronger the team's bombs and tools are for it.
 
 export type Gun = {
 	base: string,
@@ -15,7 +16,12 @@ export type Gun = {
 	accents: { number },
 	cost: number,
 	perSecond: number,
+	boost: number?,
 	magazine: number?,
+	-- the name of its state machine, when that isn't base
+	machine: string?,
+	-- what it fires in place of the game's own projectile
+	projectile: string?,
 	ammo: string,
 	reserve: number?,
 }
@@ -38,12 +44,12 @@ local GUNS: { Gun } = {
 		ammo = "base:resources/ammo_magnum",
 	},
 	{
-		base = "tactical_smg",
-		name = "Tactical SMG",
-		accents = { 3 },
+		base = "submachine_gun",
+		name = "Submachine Gun",
+		accents = { 2 },
 		cost = 1.2,
-		perSecond = 86,
-		magazine = 45,
+		perSecond = 105,
+		magazine = 36,
 		ammo = "base:resources/ammo_light",
 	},
 	{
@@ -91,6 +97,55 @@ local GUNS: { Gun } = {
 		perSecond = 125,
 		magazine = 45,
 		ammo = "base:resources/ammo_pulse",
+	},
+	{
+		base = "typewriter_smg",
+		name = "Typewriter SMG",
+		accents = { 2 },
+		cost = 1.3,
+		perSecond = 102,
+		boost = 1.2,
+		magazine = 50,
+		ammo = "base:resources/ammo_light",
+	},
+	{
+		base = "bolt_action_rifle",
+		name = "Bolt-Action Rifle",
+		accents = { 3, 6 },
+		cost = 1.3,
+		perSecond = 37,
+		magazine = 5,
+		ammo = "base:resources/ammo_heavy",
+	},
+	{
+		base = "auto_shotgun",
+		name = "Auto Shotgun",
+		accents = { 2 },
+		cost = 1.7,
+		perSecond = 300,
+		magazine = 24,
+		ammo = "base:resources/ammo_shotgun",
+	},
+	{
+		base = "plasma_smg",
+		name = "Plasma SMG",
+		accents = { 4, 5 },
+		cost = 1.6,
+		perSecond = 90,
+		boost = 1.2,
+		magazine = 25,
+		projectile = "railroad_rampage:projectiles/plasma_smg",
+		ammo = "base:resources/ammo_plasma",
+	},
+	{
+		base = "service_rifle",
+		machine = "service_r_ifle",
+		name = "Service Rifle",
+		accents = { 2 },
+		cost = 1.4,
+		perSecond = 88,
+		magazine = 25,
+		ammo = "base:resources/ammo_medium",
 	},
 }
 

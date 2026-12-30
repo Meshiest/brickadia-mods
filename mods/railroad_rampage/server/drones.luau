@@ -22,7 +22,7 @@ local hooks = {}
 Drones.KINDS = {
 	gun = {
 		prefab = "drone_gun",
-		health = 2.5,
+		health = 1.8,
 		level = 3,
 		up = 230,
 		aside = 340,
@@ -31,7 +31,7 @@ Drones.KINDS = {
 	},
 	bomb = {
 		prefab = "drone_bomb",
-		health = 3.5,
+		health = 2.5,
 		level = 5,
 		up = 330,
 		aside = 0,
@@ -53,7 +53,7 @@ local LEAN, LAME = 24, 0.55
 -- its rotors are this far from its middle, on every side
 local ROTOR = 17
 
--- h has players(), rng, and power(weaponType, character).
+-- h has players(), targets(), the ones that enemies go for, rng, and power(weaponType, character).
 function Drones.handlers(h)
 	hooks = h
 end
@@ -133,11 +133,9 @@ function Drones.spawn(kind: string, at: Vector3)
 		kind = kind,
 		grid = grid,
 		key = tostring(grid),
-		health = 100
-			* k.health
-			* (1 + Tuning.healthPerLevel * State.level())
-			* State.tough()
-			* State.forCrew(Tuning.crewHeavyHealth),
+		health = 100 * k.health * State.stronger() * State.tough() * State.forCrew(
+			Tuning.crewHeavyHealth
+		),
 		angle = hooks.rng:next() * math.pi * 2,
 		goal = at,
 		v = Vector3(0, 0, 0),
@@ -152,7 +150,7 @@ end
 
 -- Adds a drone that flies in from out of sight to a random player. Returns it, or nil.
 function Drones.come(kind: string?)
-	local all = hooks.players()
+	local all = hooks.targets()
 	if #all == 0 then
 		return nil
 	end
@@ -173,7 +171,7 @@ local function crash(d)
 	Mobs.explode(p, Tuning.droneCrashUnits, Tuning.droneCrashDamage, 300)
 	Mobs.blast(p, Tuning.droneCrashUnits, d.full * 0.3)
 	if hooks.rng:next() < Tuning.droneGold / State.forCrew(Tuning.crewMobs) ^ 0.5 then
-		Loot.drop("gold", 1, p.x, p.y, p.z, "hop")
+		Loot.drop("gold", State.coins(1), p.x, p.y, p.z, "hop")
 	end
 	remove(d)
 end
@@ -205,7 +203,7 @@ function Drones.rotorOf(d, brick)
 	return nil
 end
 
--- Hurts one rotor. A drone that loses one leans over, and one that loses two falls.
+-- Hurts one rotor. A drone that loses one leans over and is badly hurt, and one that loses two falls.
 function Drones.hurtRotor(d, r, amount: number)
 	if d.dead or r.gone or not d.grid.alive then
 		return
@@ -231,6 +229,11 @@ function Drones.hurtRotor(d, r, amount: number)
 	Explosion.Spawn(BOOM, at, nil, nil, 0.4, 0)
 	Assets.sound("wreck", at, 0.6, 2)
 	if d.lost >= 2 then
+		d.dead = now
+		return
+	end
+	d.health -= d.full * Tuning.droneLoss
+	if d.health <= 0 then
 		d.dead = now
 		return
 	end
@@ -265,7 +268,7 @@ end
 
 local function closest(p: Vector3)
 	local best, bestD = nil, math.huge
-	for _, c in hooks.players() do
+	for _, c in hooks.targets() do
 		local far = c.position:Dist(p)
 		if far < bestD then
 			best, bestD = c, far

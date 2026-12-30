@@ -21,7 +21,7 @@ State.UPGRADES = {
 		label = "Better Gun",
 		icon = "gun",
 		detail = "your gun gets the next rarity, and holds more shots",
-		prices = { 3, 7, 13, 21, 32 },
+		prices = { 3, 9, 18, 32, 50 },
 		own = true,
 	},
 	Tools = {
@@ -34,7 +34,9 @@ State.UPGRADES = {
 				then `every swing hits {hi(others)} more trees or rocks nearby`
 				else `trees and rocks take {hi(1)} less hit`
 		end,
-		prices = { 4, 9, 16, 25, 45, 75, 120, 180 },
+		prices = { 4, 10, 18, 30, 54, 90, 144, 216 },
+		-- what the train earns goes by these, so that higher prices don't pay for themselves
+		pays = { 4, 9, 16, 25, 45, 75, 120, 180 },
 	},
 	Crafting = {
 		label = "Faster Crafting",
@@ -48,7 +50,7 @@ State.UPGRADES = {
 		detail = function()
 			return `you carry {hi(Tuning.carryPerUpgrade)} more of everything`
 		end,
-		prices = { 2, 5, 12, 24 },
+		prices = { 2, 5, 12, 24, 48 },
 		own = true,
 	},
 	Boots = {
@@ -84,10 +86,12 @@ State.ORDER = { "Gun", "Tools", "Crafting", "Pack", "Boots", "Health", "Arm" }
 local now = {
 	gold = 0,
 	earned = 0,
+	rest = 0,
 	owned = {},
 	guns = { true },
 	own = {},
 	tiles = 0,
+	laid = 0,
 	speed = nil,
 	crew = nil,
 	eased = 0,
@@ -97,8 +101,9 @@ local crew = 1
 -- and all of them, past the most that it gets harder for
 local everyone = 1
 
--- The values of this run. guns are the kinds that are unlocked, and tiles is how far the train has come. speed, when a test sets it,
--- is the train's speed in studs per second, and crew the number of players to play for.
+-- The values of this run. guns are the kinds that are unlocked, tiles is how far the train has come, and laid how
+-- many pieces of track players laid. speed, when a test sets it, is the train's speed in studs per second,
+-- and crew the number of players to play for.
 function State.now()
 	return now
 end
@@ -107,10 +112,12 @@ function State.reset()
 	now = {
 		gold = 0,
 		earned = 0,
+		rest = 0,
 		owned = {},
 		guns = { true },
 		own = {},
 		tiles = 0,
+		laid = 0,
 		speed = now.speed,
 		crew = now.crew,
 		eased = 0,
@@ -128,15 +135,13 @@ function State.crowd(): number
 	return math.max((now.crew or everyone) / Tuning.crowdPlayers, 1) ^ Tuning.crowdPower
 end
 
--- How much wood and how much ore a track takes after so many tiles, or by now. It is more with a crowd,
--- which gathers more, and farther on.
-function State.trackCost(tiles: number?): number
-	local crowd = 1
+-- How much wood and how much ore a track takes. It is more with a crowd, which gathers more.
+function State.trackCost(): number
+	local cost = 1
 	for _, players in Tuning.trackCostPlayers do
-		crowd += if (now.crew or everyone) >= players then 1 else 0
+		cost += if (now.crew or everyone) >= players then 1 else 0
 	end
-	local far = 1 + (tiles or now.tiles) // Tuning.trackCostTiles * Tuning.trackCostMore
-	return math.min(math.max(crowd, far), Tuning.trackCostMost)
+	return cost
 end
 
 -- The most enemies there can be at once.
@@ -209,6 +214,15 @@ function State.earn(n: number)
 	now.earned += n
 end
 
+-- How much gold n is worth with Tuning.goldShare. Keeps the rest for the next time, so nothing is lost.
+function State.coins(n: number): number
+	now.rest += n * Tuning.goldShare
+	-- sums of shares like 1.2 end up a hair below the whole number
+	local whole = math.floor(now.rest + 1e-6)
+	now.rest -= whole
+	return whole
+end
+
 -- Pays with the train's gold. Returns whether there was enough.
 function State.pay(n: number): boolean
 	if now.gold < n then
@@ -245,11 +259,13 @@ function State.price(id: string, who: string?): number?
 	return if price and u.own then math.round(price * Tuning.ownRamp ^ level) else price
 end
 
--- What the most expensive of the train's next upgrades costs, so that this much pays for any of them.
+-- How much the train earns now and then, before the gold share: what the most expensive of its next
+-- upgrades costs, or what it says that it pays.
 function State.dearest(): number
 	local most = 0
 	for id, u in State.UPGRADES do
-		most = math.max(most, not u.own and State.price(id) or 0)
+		local n = not u.own and (u.pays or u.prices)[State.has(id) + 1]
+		most = math.max(most, n or 0)
 	end
 	return if most > 0 then most else Tuning.payLeast
 end
@@ -364,7 +380,8 @@ end
 
 -- How many times the damage of the game's own version a gun does.
 function State.gunPower(kind: number, level: number): number
-	return Guns.RARITIES[level].perSecond / Guns.GUNS[kind].perSecond
+	local gun = Guns.GUNS[kind]
+	return Guns.RARITIES[level].perSecond / gun.perSecond * (gun.boost or 1)
 end
 
 -- How much a player's gun does in a second.
@@ -475,28 +492,69 @@ function State.packGuns(): number
 	)
 end
 
+-- How many times as much health enemies have as at first, at a level. It grows slower after a while.
+function State.stronger(level: number?): number
+	local at = level or State.level()
+	local fast = math.min(at, Tuning.healthSlowLevel)
+	return 1 + Tuning.healthPerLevel * fast + Tuning.healthPerLevelLate * (at - fast)
+end
+
 -- How much harder enemies hit than at first.
 function State.harm(): number
 	return math.min(1 + Tuning.harmPerLevel * State.level(), Tuning.harmMost) * State.tough()
 end
 
--- The train's speed in studs per second.
+-- Notes that players laid n pieces of track, or took them back when it is below 0.
+function State.lay(n: number)
+	now.laid = math.max(now.laid + n, 0)
+end
+
+-- The share of its speed that the train goes at after so many tiles. It takes its time at first, so that
+-- everyone finds out what to do.
+local function gentle(tiles: number): number
+	local far = math.min(tiles / math.max(Tuning.gentleTiles, 1), 1)
+	return Tuning.gentleShare + (1 - Tuning.gentleShare) * far
+end
+
+-- How many times its first speed the train goes at, by the track that players laid.
+local function faster(): number
+	local early = Tuning.earlyShare
+		/ State.crew()
+		* math.min(now.laid / Tuning.earlyTracks, 1)
+		* math.max(1 - now.laid / Tuning.earlyUntil, 0)
+	return math.min(1 + now.laid * Tuning.speedPerTrack + early, Tuning.speedMost)
+end
+
+-- The train's speed in studs per second. Every piece of track that players lay makes it a bit faster.
 function State.trainSpeed(): number
 	if now.speed then
 		return now.speed
 	end
 	local pace = State.crew() ^ Tuning.crewPace
-	local perTile = Tuning.secondsPerTile / Tuning.speedupPerLevel ^ State.level() / pace
-	local fastest = math.max(Tuning.fastestSecondsPerTile / pace, Tuning.crewFastestSecondsPerTile)
-	-- it takes its time at first, so that everyone finds out what to do
-	local far = math.min(now.tiles / math.max(Tuning.gentleTiles, 1), 1)
-	local share = Tuning.gentleShare + (1 - Tuning.gentleShare) * far
+	local perTile = Tuning.secondsPerTile / pace / faster()
 	return Tuning.tileUnits
 		/ 10
-		/ math.max(perTile, fastest)
-		* share
+		/ math.max(perTile, Tuning.crewFastestSecondsPerTile)
+		* gentle(now.tiles)
 		* State.rule().speedPercent
 		/ 100
+end
+
+-- How many seconds the train takes for so many studs, with the speed that it still gains at first.
+function State.secondsFor(studs: number): number
+	local speed = math.max(State.trainSpeed(), 0.01)
+	if now.speed then
+		return studs / speed
+	end
+	local full, tile = speed / gentle(now.tiles), Tuning.tileUnits / 10
+	local seconds, tiles = 0, now.tiles
+	while studs > 0 and tiles < Tuning.gentleTiles do
+		local part = math.min(studs, tile)
+		seconds += part / (full * gentle(tiles))
+		studs -= part
+		tiles += 1
+	end
+	return seconds + studs / full
 end
 
 return State

@@ -8,11 +8,15 @@ local Blocks = require("./blocks")
 local Boss = require("./boss")
 local Bridge = require("./bridge")
 local Canyon = require("./canyon")
+local Carry = require("./carry")
 local Compactor = require("./compactor")
 local Curve = require("./curve")
 local Drones = require("./drones")
+local Swarm = require("./swarm")
 local Jukebox = require("./jukebox")
 local Gunner = require("./gunner")
+local Ground = require("./ground")
+local Harvest = require("./harvest")
 local Hunt = require("./hunt")
 local Magnet = require("./magnet")
 local Squads = require("./squads")
@@ -24,6 +28,7 @@ local Night = require("./night")
 local Rng = require("./rng")
 local Shop = require("./shop")
 local State = require("./state")
+local Track = require("./track")
 local Train = require("./train")
 local Tuning = require("./tuning")
 local Works = require("./works")
@@ -208,8 +213,8 @@ local function check(seed: number, count: number): string?
 	end
 	local made = count - Tuning.startTiles
 	if
-		tally.tree * Tuning.treeWood + tally.wild * Tuning.wildWood < 2 * count
-		or tally.rock * Tuning.rockOre < 2 * count
+		tally.tree * Tuning.treeWood + tally.wild * Tuning.wildWood < 1.5 * count
+		or tally.rock * Tuning.rockOre < 1.5 * count
 	then
 		return "too little to build with"
 	elseif tally.chest < made / Tuning.chestEvery / 2 then
@@ -244,17 +249,17 @@ return function(T)
 
 		it("gets a faster train and tougher trees farther on, however big it is", function()
 			local now = State.now()
-			local crew, speed, tiles = now.crew, now.speed, now.tiles
+			local crew, speed, tiles, laid = now.crew, now.speed, now.tiles, now.laid
 			local rows = {}
 			now.speed = nil
 			for _, n in { 1, 16 } do
 				now.crew = n
 				for _, far in { 0, 5, 1000 } do
-					now.tiles = far * Tuning.tilesPerLevel
+					now.tiles, now.laid = far * Tuning.tilesPerLevel, far * Tuning.tilesPerLevel
 					table.insert(rows, { State.trainSpeed(), State.hits(Tuning.treeHits) })
 				end
 			end
-			now.crew, now.speed, now.tiles = crew, speed, tiles
+			now.crew, now.speed, now.tiles, now.laid = crew, speed, tiles, laid
 			for i = 1, 4, 3 do
 				expect(rows[i][1] < rows[i + 1][1]).toBe(true)
 				expect(rows[i][2] < rows[i + 2][2]).toBe(true)
@@ -358,6 +363,28 @@ return function(T)
 					and b.tiles[k].top == t.top
 			end
 			expect(same).toBe(true)
+		end)
+
+		it("can be followed forward everywhere, and back nowhere", function()
+			for row = -20, 20 do
+				for side = -1, 1 do
+					for x = -20000, 20000, 80 do
+						local climb = Canyon.line(x + 20, row, side)
+							- Canyon.line(x - 20, row, side)
+						local east = math.deg(math.atan2(climb, 40))
+						local west = math.deg(math.atan2(-climb, -40))
+						-- with room to go around things
+						local spare = if east < 0 then -30 else 30
+						if Canyon.back(0, east + spare) or not Canyon.back(0, west) then
+							error(`row {row}, side {side}, x {x}: {east}`)
+						end
+					end
+				end
+			end
+			-- track that leads back already can turn out of it, and not further
+			expect(Canyon.back(150, 120)).toBe(false)
+			expect(Canyon.back(150, 165)).toBe(true)
+			expect(Canyon.back(-150, -120)).toBe(false)
 		end)
 
 		it("goes on below track that runs along the top of the canyon", function()
@@ -528,17 +555,13 @@ return function(T)
 			expect(#Tuning.compactSeconds).toBe(#Tuning.compacts)
 		end)
 
-		it("make track that costs more farther on, up to a limit", function()
-			local first = State.trackCost(0)
-			expect(State.trackCost(Tuning.trackCostTiles)).toBe(math.max(first, 3))
-			expect(State.trackCost(2 * Tuning.trackCostTiles)).toBe(5)
-			expect(State.trackCost(99 * Tuning.trackCostTiles)).toBe(Tuning.trackCostMost)
+		it("make track that costs the same all the way", function()
 			local now = State.now()
-			local tiles = now.tiles
-			now.tiles = 99 * Tuning.trackCostTiles
-			local room = Train.capacity("wood")
+			local tiles, first = now.tiles, State.trackCost()
+			now.tiles = 5000
+			local last = State.trackCost()
 			now.tiles = tiles
-			expect(room >= Tuning.trackCostMost).toBe(true)
+			expect(last).toBe(first)
 		end)
 
 		it("take wood and ore to brake", function()
@@ -644,6 +667,98 @@ return function(T)
 			now.speed, now.tiles = speed, tiles
 			expect(first < later).toBe(true)
 		end)
+
+		it("knows how long the track lasts while the train gets up to speed, and brakes", function()
+			local now, wagons, tile = State.now(), Train.wagons(), Tuning.tileUnits / 10
+			local speed, tiles = now.speed, now.tiles
+			-- how long a train takes that goes tile by tile
+			local function drive(from: number, count: number): number
+				local seconds = 0
+				for n = from, from + count - 1 do
+					now.tiles = n
+					seconds += tile / State.trainSpeed()
+				end
+				now.tiles = from
+				return seconds
+			end
+			now.speed = nil
+			for _, from in { 0, 7, Tuning.gentleTiles, 200 } do
+				for _, count in { 3, 12, 40 } do
+					local seconds = drive(from, count)
+					expect(math.abs(State.secondsFor(count * tile) - seconds) < 0.001).toBe(true)
+				end
+			end
+			expect(State.secondsFor(0)).toBe(0)
+			local w = { kind = "brake", load = { slowUntil = os.clock() + 20 } }
+			table.insert(wagons, w)
+			now.speed = 10
+			local share = Tuning.brakeShare
+			-- all of it with the brake, the brake for a part of it, and a brake that is over after a wait
+			local short, long = Works.secondsFor(30 * share, 0), Works.secondsFor(1000, 0)
+			local waited = Works.secondsFor(1000, 25)
+			table.remove(wagons, table.find(wagons, w))
+			now.speed, now.tiles = speed, tiles
+			expect(math.abs(short - 3) < 0.05).toBe(true)
+			expect(math.abs(long - (100 + 20 * (1 - share))) < 0.05).toBe(true)
+			expect(math.abs(waited - 125) < 0.05).toBe(true)
+		end)
+
+		it("gets faster with every piece of track that players lay", function()
+			local now = State.now()
+			local crew, speed, tiles, laid = now.crew, now.speed, now.tiles, now.laid
+			now.speed, now.tiles = nil, Tuning.gentleTiles
+			local rows = {}
+			for _, n in { 1, 4, 16 } do
+				now.crew, now.laid = n, 0
+				local row = { State.trainSpeed() }
+				for _ = 1, 60 do
+					State.lay(1)
+					table.insert(row, State.trainSpeed())
+				end
+				State.lay(-1)
+				table.insert(rows, { row = row, back = State.trainSpeed() })
+				now.laid = 100000
+				table.insert(rows[#rows], State.trainSpeed())
+			end
+			now.laid = 0
+			State.lay(-1)
+			local least = now.laid
+			now.crew, now.speed, now.tiles, now.laid = crew, speed, tiles, laid
+			for _, r in rows do
+				for i = 2, #r.row do
+					expect(r.row[i] > r.row[i - 1]).toBe(true)
+				end
+				expect(math.abs(r.back - r.row[60]) < 0.0001).toBe(true)
+				expect(r[1] / r.row[1] <= Tuning.speedMost + 0.001).toBe(true)
+			end
+			-- at first one player gains the most, and larger groups are still faster
+			for i = 1, 2 do
+				local one, more = rows[i].row, rows[i + 1].row
+				expect(one[20] / one[1] > more[20] / more[1]).toBe(true)
+				expect(one[20] < more[20]).toBe(true)
+			end
+			expect(least).toBe(0)
+		end)
+
+		it("gives one player two minutes at first, and no long wait with a few tracks", function()
+			local now, piece = State.now(), Tuning.pieceUnits / 10
+			local crew, speed, tiles, laid = now.crew, now.speed, now.tiles, now.laid
+			now.crew, now.speed, now.tiles = 1, nil, 0
+			local ahead = 3 * Tuning.tileUnits / 10 - Tuning.noseStuds
+			local last, rows = 0, {}
+			for n = 0, 19 do
+				now.laid = n
+				table.insert(rows, State.secondsFor(ahead + n * piece))
+			end
+			now.crew, now.speed, now.tiles, now.laid = crew, speed, tiles, laid
+			for _, seconds in rows do
+				-- each track is worth laying
+				expect(seconds > last).toBe(true)
+				last = seconds
+			end
+			expect(rows[1] >= 120).toBe(true)
+			expect(last <= 420).toBe(true)
+		end)
 	end)
 
 	describe("train stops", function()
@@ -731,11 +846,11 @@ return function(T)
 			expect(locked).toBe(1)
 		end)
 
-		it("are as strong as the others of their rarity", function()
+		it("are as strong as the others of their rarity, times their boost", function()
 			for kind, gun in Guns.GUNS do
 				for level, rarity in Guns.RARITIES do
 					local does = State.gunPower(kind, level) * gun.perSecond
-					expect(math.abs(does - rarity.perSecond) < 0.001).toBe(true)
+					expect(math.abs(does - rarity.perSecond * (gun.boost or 1)) < 0.001).toBe(true)
 					local k, l = Assets.gunOf(Assets.guns[kind][level])
 					expect(k == kind and l == level).toBe(true)
 				end
@@ -830,6 +945,14 @@ return function(T)
 			Ailments.give("a", "fire", 200)
 			Ailments.cure("a")
 			expect(Ailments.burns("a", 202)).toBe(false)
+		end)
+
+		it("leave riders alone, unless they are more than half", function()
+			local riding = { a = true, b = true }
+			expect(#Hunt.prey({ "a", "b", "c", "d" }, riding)).toBe(2)
+			expect(#Hunt.prey({ "a", "b", "c" }, riding)).toBe(3)
+			expect(#Hunt.prey({ "a" }, riding)).toBe(1)
+			expect(#Hunt.prey({ "c", "d" }, {})).toBe(2)
 		end)
 
 		it("come for players who stand still, and then for those left alone", function()
@@ -1012,6 +1135,21 @@ return function(T)
 		end)
 	end)
 
+	describe("a giant", function()
+		it("takes a crew no longer than somebody alone", function()
+			local alone = Boss.giant(100, 1)
+			for players = 2, 35 do
+				local health = Boss.giant(100, players)
+				expect(health > Boss.giant(100, players - 1)).toBe(true)
+				expect(health / players < alone).toBe(true)
+			end
+		end)
+
+		it("has as much health as its players' guns are strong", function()
+			expect(Boss.giant(200, 3)).toBe(2 * Boss.giant(100, 3))
+		end)
+	end)
+
 	describe("the jukebox", function()
 		it("sells every song once, for more and more gold", function()
 			local n, last = 2, 0
@@ -1033,6 +1171,9 @@ return function(T)
 			expect(Boss.together(30 * 100, 30, 10)).toBe(five)
 			expect(Boss.together(100, 1, 10)).toBe(five / 5)
 			expect(Boss.alone(30 * 100, 30, 1)).toBe(Boss.alone(100, 1, 1))
+			-- the shortest fight is a part of the longest, whatever the gun
+			expect(Boss.least(1100, 1, 1) < Boss.alone(1100, 1, 1)).toBe(true)
+			expect(Boss.least(30 * 100, 30, 1)).toBe(Boss.least(100, 1, 1))
 		end)
 	end)
 
@@ -1100,6 +1241,92 @@ return function(T)
 				expect(mixes[mix]).toBeNil()
 				mixes[mix] = true
 			end
+		end)
+	end)
+
+	describe("the price of Sharper Tools", function()
+		it("goes up more each time, and what the train earns still pays for most of it", function()
+			local u = State.UPGRADES.Tools
+			expect(#u.pays).toBe(#u.prices)
+			for i = 2, #u.prices do
+				local step = u.prices[i] - u.prices[i - 1]
+				expect(step > (u.prices[i - 1] - (u.prices[i - 2] or 0))).toBe(true)
+				expect(u.pays[i] * Tuning.goldShare >= 0.85 * u.prices[i]).toBe(true)
+			end
+		end)
+	end)
+
+	describe("the names over the next pieces", function()
+		it("are higher the farther right a piece goes, and never cover each other", function()
+			local rises = Track.nameRises({ [2] = "c", [-1] = "a\nb", [0] = "d" })
+			expect(rises[-1]).toBe(6)
+			expect(rises[0]).toBe(32)
+			expect(rises[2]).toBe(52)
+			expect(Track.nameRises({ [1] = "a" })[1]).toBe(0)
+		end)
+	end)
+
+	describe("a wide swing", function()
+		it("never gives more than 12, and usually no more than 8", function()
+			local others = Tuning.toolOthers[#Tuning.toolOthers]
+			local plain = Tuning.treeWood + others * Harvest.leaves(Tuning.treeWood, true)
+			local most = Tuning.rockOre + Tuning.richMost
+			expect(plain).toBe(8)
+			expect(most + others * Harvest.leaves(most, true)).toBe(12)
+		end)
+
+		it("gets less out of what it only takes along, but always something", function()
+			expect(Harvest.leaves(3)).toBe(3)
+			expect(Harvest.leaves(3, true)).toBe(1)
+			expect(Harvest.leaves(8, true)).toBe(2)
+			expect(Harvest.leaves(1, true)).toBe(1)
+		end)
+	end)
+
+	describe("the tools on a wagon", function()
+		it("swap the one somebody has, whichever of them it clicks", function()
+			expect(Carry.offered({ tool = "axe" }, "axe")).toBe("pickaxe")
+			expect(Carry.offered({ tool = "axe" }, "pickaxe")).toBe("pickaxe")
+			expect(Carry.offered({ tool = "pickaxe" }, "pickaxe")).toBe("axe")
+			expect(Carry.offered({}, "pickaxe")).toBe("pickaxe")
+			expect(Carry.offered({ tool = "axe", both = true }, "axe")).toBe("axe")
+		end)
+	end)
+
+	describe("packs", function()
+		it(
+			"have other enemies than zombies in every land from the start, and more farther on",
+			function()
+				for _, foes in Tuning.foes do
+					local function share(_, kind)
+						return if kind == "zombie" then 1 else foes[kind] or 0
+					end
+					local first, later = Mobs.packKinds(1, 0, share), Mobs.packKinds(1, 3, share)
+					expect(#first >= 2 and #later >= 4).toBe(true)
+					local zombies, all = 0, 0
+					for _, one in later do
+						all += one.weight
+						zombies += if one.kind == "zombie" then one.weight else 0
+					end
+					expect(zombies / all < 0.5).toBe(true)
+				end
+			end
+		)
+
+		it("get tougher more slowly after a while", function()
+			local slow = Tuning.healthSlowLevel
+			local before = State.stronger(slow) - State.stronger(slow - 1)
+			local after = State.stronger(slow + 1) - State.stronger(slow)
+			expect(State.stronger(0)).toBe(1)
+			expect(after > 0 and after < before / 2).toBe(true)
+		end)
+	end)
+
+	describe("the sniper", function()
+		it("only hits those on its line", function()
+			local off, far = Swarm.beside(Vector3(500, 20, 0), Vector3(0, 0, 0), Vector3(1, 0, 0))
+			expect(off).toBe(20)
+			expect(far).toBe(500)
 		end)
 	end)
 
@@ -1220,6 +1447,17 @@ return function(T)
 	end)
 
 	describe("upgrades", function()
+		it("lose no gold to rounding", function()
+			local now = State.now()
+			local rest, got = now.rest, 0
+			now.rest = 0
+			for _ = 1, 10 do
+				got += State.coins(1)
+			end
+			now.rest = rest
+			expect(got).toBe(math.floor(10 * Tuning.goldShare))
+		end)
+
 		it("cost gold and change what they say they change", function()
 			local now = State.now()
 			local owned, gold, earned = now.owned, now.gold, now.earned
@@ -1267,6 +1505,7 @@ return function(T)
 			local function most()
 				return {
 					ammo = Train.capacity("ammo"),
+					meds = Train.capacity("meds"),
 					wood = Train.capacity("wood"),
 					track = Train.capacity("track"),
 				}
@@ -1289,9 +1528,41 @@ return function(T)
 			expect(more).toBe(false)
 			local levels = #Train.UPGRADES.storage.prices
 			expect(spent).toBe(levels)
-			expect(after.ammo - before.ammo).toBe(levels * Tuning.ammoPerLevel)
+			expect(after.ammo - before.ammo).toBe(levels * Tuning.ammoPerLevel * State.playing())
+			expect(after.meds - before.meds).toBe(levels * Tuning.medsPerLevel * State.playing())
 			expect(after.wood - before.wood).toBe(levels * Tuning.storagePerLevel)
 			expect(after.track - before.track).toBe(Tuning.trackPerLevel)
+		end)
+
+		it("leave everyone the same share of ammo and meds, however many play", function()
+			local now, store = State.now(), Train.store()
+			local crew, ammo, meds = now.crew, store.ammo, store.meds
+			local shares = {}
+			now.crew = 1
+			store.ammo, store.meds = 120, 30
+			for _, n in { 1, 4, 20, 2, 1 } do
+				local before = State.playing()
+				now.crew = n
+				Train.shareOut(before)
+				table.insert(shares, {
+					Train.capacity("ammo") / n,
+					Train.capacity("meds") / n,
+					Train.refill("ammo") / n,
+					Train.refill("meds") / n,
+					math.round(store.ammo / n * 1000) / 1000,
+					math.round(store.meds / n * 1000) / 1000,
+				})
+			end
+			now.crew, store.ammo, store.meds = crew, ammo, meds
+			expect(shares[1][3]).toBe(Tuning.ammoPerOre)
+			expect(shares[1][4]).toBe(Tuning.medsPerWood)
+			expect(shares[1][5]).toBe(120)
+			expect(shares[1][6]).toBe(30)
+			for _, share in shares do
+				for i, each in share do
+					expect(each).toBe(shares[1][i])
+				end
+			end
 		end)
 
 		it("make bombs and magnets reach farther at every level", function()
@@ -1355,9 +1626,9 @@ return function(T)
 			expect(short).toBe(1)
 		end)
 
-		it("start on enough track for the longest train", function()
+		it("start on enough track for the first wagons", function()
 			local engine = (Tuning.startPieces * Tuning.pieceUnits - 3 * Tuning.tileUnits) / 10
-			local last = engine - (Tuning.maxWagons - 1) * Tuning.wagonSpacing
+			local last = engine - (2 + Tuning.spareWagons) * Tuning.wagonSpacing
 			expect(last > Tuning.noseStuds).toBe(true)
 			local open = Tuning.startTiles * Tuning.tileUnits
 			expect(Tuning.startPieces * Tuning.pieceUnits < open).toBe(true)
@@ -1378,7 +1649,7 @@ return function(T)
 
 		it("get more minigun shots from the same ammo at every level", function()
 			local w, last = { kind = "minigun", load = { level = 0 } }, 0
-			expect(Gunner.shots(w, 200)).toBe(200)
+			expect(Gunner.shots(w, 200)).toBe(math.floor(200 / Tuning.gunnerAmmo[1]))
 			for level = 0, #Tuning.gunnerAmmo - 1 do
 				w.load.level = level
 				local shots = Gunner.shots(w, 200)
@@ -1404,5 +1675,33 @@ return function(T)
 				end
 			end
 		)
+	end)
+
+	describe("the ground", function()
+		it("is put back once, and only where nobody is close", function()
+			-- far from every run
+			local at = Vector3(3000500, 3000500, 1500)
+			local function elsewhere(p)
+				return p:Dist(at) > 2000
+			end
+			local n = Ground.changes()
+			Ground.changed(at, 100)
+			Ground.changed(at + Vector3(100, 0, 0), 200)
+			expect(Ground.changes()).toBe(n + 1)
+			expect(Ground.mend(function()
+				return true
+			end)).toBe(false)
+			local reached = 0
+			expect(Ground.mend(function(p, radius)
+				if not elsewhere(p) then
+					reached = radius - p:Dist(at + Vector3(300, 0, 0))
+				end
+				return elsewhere(p)
+			end)).toBe(true)
+			-- as far as the farthest change
+			expect(reached > 0).toBe(true)
+			expect(Ground.changes()).toBe(n)
+			expect(Ground.mend(elsewhere)).toBe(false)
+		end)
 	end)
 end

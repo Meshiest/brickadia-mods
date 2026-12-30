@@ -31,6 +31,21 @@ function Hunt.pick(players: { any }): number?
 	return best
 end
 
+-- Of all characters, the ones that enemies go for: not those who ride in a Passenger Princess wagon, unless
+-- that is more than half of them. riding is Train.riders().
+function Hunt.prey(all: { any }, riding: { [string]: boolean }): { any }
+	if next(riding) == nil then
+		return all
+	end
+	local out = {}
+	for _, c in all do
+		if not riding[tostring(c)] then
+			table.insert(out, c)
+		end
+	end
+	return if #out * 2 >= #all then out else all
+end
+
 -- Whether a character has stood still for so long that it counts as away.
 function Hunt.away(character): boolean
 	local s = seen[tostring(character)]

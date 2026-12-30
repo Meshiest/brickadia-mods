@@ -3,8 +3,8 @@
 	"id": "cfc2aeed-ebce-4929-8f2c-c0d92b188814",
 	"modId": "railroad_rampage",
 	"name": "Railroad Rampage",
-	"version": "0.1.0",
-	"galleryVersion": 1,
+	"version": "1.0.0",
+	"galleryVersion": 2,
 	"tags": [
 		"10658665-c957-5d15-8889-60ae508d9763",
 		"59ba9b75-00b8-5a61-bd97-f6bc0b69d526",
@@ -42,7 +42,16 @@
 			"id": "ba33f687-20d8-4f04-884c-63abba6b1dab",
 			"modId": "lib_helpers",
 			"name": "",
-			"version": ">=0.4.4",
+			"version": ">=0.4.7",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		},
+		{
+			"id": "6b7c83e1-2266-436b-a797-44849179e298",
+			"modId": "lib_ik",
+			"name": "",
+			"version": ">=0.1.0",
 			"type": "Required",
 			"order": "After",
 			"bAutoDetected": false

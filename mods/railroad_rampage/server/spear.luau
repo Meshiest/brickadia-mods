@@ -59,7 +59,7 @@ function Spear.land(
 	end
 	local wagon = nil
 	for _, w in Train.wagons() do
-		if w.grid.alive and not w.coming then
+		if w.grid and w.grid.alive and not w.coming then
 			local q = w.grid.transform:InverseTransformPos(at)
 			if
 				table.find(w.grids, entity)

@@ -22,9 +22,21 @@ function Boss.together(perSecond: number, players: number, health: number): numb
 	return each * math.clamp(players, 1, Tuning.heavyPlayers) * Tuning.heavySeconds * health / 10
 end
 
+-- The health of a giant, for this many players whose guns do this much in a second each. Each further one adds
+-- less than the first, so that it never takes a crew longer than somebody alone.
+function Boss.giant(each: number, players: number): number
+	local most = each * Tuning.bossAim * Tuning.giantSeconds
+	return most * (1 + Tuning.giantMore * (math.max(players, 1) - 1))
+end
+
 -- The most health of a small enemy, so that one player can always bring it down.
 function Boss.alone(perSecond: number, players: number, health: number): number
 	return perSecond / math.max(players, 1) * Tuning.bossAim * Tuning.smallSeconds * health
+end
+
+-- The least health of a small enemy, so that the best guns don't go through them like paper.
+function Boss.least(perSecond: number, players: number, health: number): number
+	return perSecond / math.max(players, 1) * Tuning.bossAim * Tuning.smallLeastSeconds * health
 end
 
 -- How much of a hit counts. shares has what everyone has left to do, by who, and perSecond is what the

@@ -163,7 +163,12 @@ local function letPick(states: any)
 	local first = states[1]
 	for _, state in states do
 		-- also while loading shot by shot, which a click ends
-		if state == first or state.name == "ReloadLoop" or state.name == "ReloadEnd" then
+		if
+			state == first
+			or state.name == "Empty"
+			or state.name == "ReloadLoop"
+			or state.name == "ReloadEnd"
+		then
 			table.insert(state.transitions, 1, {
 				target = "Pick",
 				conditions = {
@@ -226,6 +231,11 @@ local function remember(states: any)
 			for j, test in shot.conditions.resources or {} do
 				resources[j] = table.clone(test)
 			end
+			-- the last shot of a magazine is for one shot or less, so also for none
+			local loaded = resources[1]
+			if loaded and not loaded.usePlayerValue and string.find(loaded.op, "<", 1, true) then
+				table.insert(resources, { resource = loaded.resource, op = ">", value = 0 })
+			end
 			list[i] = {
 				target = shot.target,
 				conditions = {
@@ -277,8 +287,11 @@ local function remember(states: any)
 					transition.target = soon(QUICK)
 				end
 			end
-		elseif time and (loaded or string.sub(state.name, 1, 4) == "Fire") then
-			local least = loaded or (if state.name == "FireCooldown" then 0.1 else SOONEST)
+		elseif
+			time and (loaded or state.name == "Cooldown" or string.sub(state.name, 1, 4) == "Fire")
+		then
+			local cooling = state.name == "FireCooldown" or state.name == "Cooldown"
+			local least = loaded or (if cooling then 0.1 else SOONEST)
 			for i = 1, EARLY do
 				local from = time.value - i / 10
 				if from < least - 0.001 then
@@ -297,14 +310,18 @@ local function remember(states: any)
 end
 
 -- Makes an empty gun reload by itself while its player has spare ammo, the way it does on Reload.
-local function reloadEmpty(states: any, ammo: string)
-	local transitions = states[1].transitions
+-- from is the state that has the Reload transitions.
+local function reloadEmpty(state: any, from: any, ammo: string)
+	local transitions = state.transitions
 	local own = {}
-	for _, transition in transitions do
+	for _, transition in from.transitions do
 		local conditions = transition.conditions
 		if table.find(conditions.inputsPressed or {}, "Reload") then
 			-- the game takes no table that is used in two places
-			local resources: { any } = { { resource = ammo, op = "==", value = 0 } }
+			local resources: { any } = {
+				{ resource = ammo, op = "==", value = 0 },
+				{ resource = ammo, op = ">", value = 0, usePlayerValue = true },
+			}
 			for _, test in conditions.resources or {} do
 				table.insert(resources, table.clone(test))
 			end
@@ -335,8 +352,11 @@ for i, gun in guns.GUNS do
 			})
 		end
 		local machine = `{MOD}:state_machines/gun_{i}_{level}`
-		local copy =
-			Content.WeaponStateMachine.Copy("base:state_machines/" .. gun.base, machine, {}) :: any
+		local copy = Content.WeaponStateMachine.Copy(
+			`base:state_machines/{gun.machine or gun.base}`,
+			machine,
+			{}
+		) :: any
 		local resources, states = copy.resources, copy.states
 		if gun.magazine then
 			resources[1].max, resources[1].starting = shots, shots
@@ -347,7 +367,15 @@ for i, gun in guns.GUNS do
 			useAmmo(states, ammo)
 		end
 		remember(states)
-		reloadEmpty(states, resources[1].resource)
+		for _, state in states do
+			-- some guns wait in a state of its own while they are empty, or while an empty one's trigger
+			-- is held
+			if state == states[1] or state.name == "Empty" then
+				reloadEmpty(state, state, resources[1].resource)
+			elseif state.name == "FireNoAmmo" or string.lower(state.name) == "dryfire" then
+				reloadEmpty(state, states[1], resources[1].resource)
+			end
+		end
 		letPick(states)
 		copy.resources, copy.states = resources, states
 		local weapon =
@@ -359,6 +387,9 @@ for i, gun in guns.GUNS do
 				hideInCatalog = true,
 			}) :: any
 		paint(weapon, gun.accents, rarity.color)
+		if gun.projectile then
+			weapon.defaultProjectile = gun.projectile
+		end
 		if gun.reserve then
 			weapon.ammoCounters = useAmmo(weapon.ammoCounters, ammo)
 		end
@@ -422,7 +453,7 @@ Content.WeaponStateMachine.Define(`{MOD}:state_machines/claws`, {
 	},
 })
 Content.Weapon.Copy("base:weapons/claws", `{MOD}:tools/claws`, {
-	displayName = text("claws", "Place Bridge"),
+	displayName = text("claws", "Bridge Claws"),
 	summary = text(
 		"claws_summary",
 		"Click to build a bridge for 1 wood or 1 ore. Look up or down for a ramp."
@@ -518,6 +549,32 @@ Content.Weapon.Copy("base:weapons/health_potion", `{MOD}:tools/vote`, {
 	meshColors = { "7a3fd1", "ffffff", "7a3fd1" },
 })
 
+-- First aid from a Medicine wagon. A click uses it, and the server takes it away.
+Content.WeaponStateMachine.Define(`{MOD}:state_machines/kit`, {
+	equipDuration = 0.25,
+	equipSound = "base:sounds/weapons/health_potion/potion_equip",
+	playerEquipAnimation = "base:anim_montages/weapons/shared/default_item_wield",
+	playerUnequipAnimation = "base:anim_montages/weapons/shared/default_item_unwield",
+	states = {
+		{
+			name = "Main",
+			transitions = {
+				{ target = "UseKit", conditions = { inputsPressed = { "PrimaryFire" } } },
+			},
+		},
+		holdState("UseKit", "base:anim_montages/weapons/healing/health_potion/potion_fig_drink", 1),
+	},
+})
+Content.Weapon.Copy("base:weapons/health_potion", `{MOD}:tools/kit`, {
+	displayName = text("kit", "First Aid"),
+	summary = text("kit_summary", "Click to get half your health back."),
+	stateMachine = `{MOD}:state_machines/kit`,
+	maxStackSize = 10,
+	allowInteractWhileWielded = true,
+	hideInCatalog = true,
+	meshColors = { "d0262b", "ffffff", "d0262b" },
+})
+
 -- The potion that players vote to end a train stop with. Either click votes.
 Content.WeaponStateMachine.Define(`{MOD}:state_machines/skip`, {
 	equipDuration = 0.25,
@@ -545,7 +602,7 @@ Content.Weapon.Copy("base:weapons/health_potion", `{MOD}:tools/skip`, {
 	meshColors = { "35c24a", "ffffff", "35c24a" },
 })
 
--- 1 while a player looks at the place for the next piece of track. The server sets it.
+-- 1 while a click lays the next piece of track. The server sets it.
 Content.WeaponResource.Define(`{MOD}:resources/at_track`, {
 	displayName = text("at_track", "Looking at Track"),
 	playerHas = true,
@@ -554,7 +611,7 @@ Content.WeaponResource.Define(`{MOD}:resources/at_track`, {
 })
 
 -- What players carry is in their hands as spears. A click throws one, and a right click puts one into a
--- wagon. With track in hand, a click on the place for the next piece lays it.
+-- wagon. With track in hand at the end of the track, a click lays the next piece.
 local function defineSpear(name: string, lays: boolean)
 	local clicks: any = {
 		{ target = "Raise", conditions = { inputsPressed = { "PrimaryFire" } } },
@@ -674,7 +731,7 @@ for _, spear in require("./spears") do
 			summary = if spear.kind == "track"
 				then text(
 					"track_summary",
-					"Click the green piece at the end of the track to lay one. Click anywhere else to throw some. Right click to put one into the wagon you look at, or all of them on the ground."
+					"At the end of the track, look where the next piece should go and click to lay it. Anywhere else, click to throw some. Right click to put one into the wagon you look at, or all of them on the ground."
 				)
 				else text(
 					"spear_summary",
@@ -813,6 +870,27 @@ Content.Projectile.Copy("base:projectiles/plasma_pistol", `{MOD}:projectiles/dro
 	headshotExplosion = `{MOD}:explosions/drone_shot`,
 	timeoutExplosion = `{MOD}:explosions/drone_shot`,
 })
+-- What the Plasma SMG shoots: only what it hits gets hurt, and nothing gets pushed.
+Content.Projectile.Copy("base:projectiles/plasma_smg", `{MOD}:projectiles/plasma_smg`, {
+	hideInCatalog = true,
+	bounceExplosion = `{MOD}:explosions/drone_shot`,
+	impactExplosion = `{MOD}:explosions/drone_shot`,
+	directHitExplosion = `{MOD}:explosions/drone_shot`,
+	headshotExplosion = `{MOD}:explosions/drone_shot`,
+	timeoutExplosion = `{MOD}:explosions/drone_shot`,
+})
+-- what the Rim Crawler shoots
+Content.Projectile.Copy("base:projectiles/plasma_pistol", `{MOD}:projectiles/crawler_shot`, {
+	hideInCatalog = true,
+	directDamage = 0,
+	headshotDamage = 0,
+	gravityScale = 0,
+	bounceExplosion = `{MOD}:explosions/drone_shot`,
+	impactExplosion = `{MOD}:explosions/drone_shot`,
+	directHitExplosion = `{MOD}:explosions/drone_shot`,
+	headshotExplosion = `{MOD}:explosions/drone_shot`,
+	timeoutExplosion = `{MOD}:explosions/drone_shot`,
+})
 for _, p in { { "drone_bomb", "impact_grenade" }, { "rocket", "rocket_launcher" } } do
 	Content.Projectile.Copy("base:projectiles/" .. p[2], `{MOD}:projectiles/{p[1]}`, {
 		hideInCatalog = true,
@@ -825,6 +903,25 @@ for _, p in { { "drone_bomb", "impact_grenade" }, { "rocket", "rocket_launcher" 
 		timeoutExplosion = `{MOD}:explosions/spear`,
 	})
 end
+-- what a harpooner throws
+Content.Projectile.Define(`{MOD}:projectiles/harpoon`, {
+	displayName = text("harpoon", "Harpoon"),
+	hideInCatalog = true,
+	speed = 2600,
+	maxSpeed = 2600,
+	gravityScale = 0,
+	rotationFollowsVelocity = true,
+	lifetime = 0.3,
+	impactExplosion = `{MOD}:explosions/spear`,
+	directHitExplosion = `{MOD}:explosions/spear`,
+	explodeOnDirectHit = true,
+	directDamageType = "base:damage_types/spear",
+	directDamage = 0,
+	showHitmarker = false,
+	staticMesh = "base:static_meshes/weapons/melee/spear/spear_pickup",
+	meshRotation = { pitch = -90, yaw = 0, roll = 0 },
+	meshColors = { "6b4a2a7f", "c8ccd266", "6b4a2a7f", "c8ccd266" },
+})
 for level, color in require("./bomb_colors") do
 	-- a decoy flies the same way, blinks blue, and lies there longer
 	Content.Projectile.Copy("base:projectiles/pipe_bomb", `{MOD}:projectiles/decoy_{level}`, {
@@ -905,6 +1002,9 @@ do
 			autumn_canyon = "Autumn Canyon",
 			savanna_canyon = "Savanna Canyon",
 			crystal_canyon = "Crystal Canyon",
+			swamp_canyon = "Swamp Canyon",
+			blossom_canyon = "Blossom Canyon",
+			oasis_canyon = "Oasis Canyon",
 		}
 	do
 		local id = `{MOD}:terrain/{name}`

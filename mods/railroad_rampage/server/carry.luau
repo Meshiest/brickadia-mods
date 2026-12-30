@@ -1,7 +1,7 @@
 --!nonstrict
 -- What each player carries: a gun and bridge claws, always, an axe or a pickaxe from the crafter
 -- wagon, and wood, ore, track, and pipe bombs, up to a limit for each, or one wagon. The count of each
--- material is here, and the spears to throw it with follow it. Pipe bombs are in the pack too.
+-- material is here, and the spears to throw it with follow it. Pipe bombs and first aid are in the pack too.
 
 local Tuning = require("./tuning")
 local Assets = require("./assets")
@@ -11,7 +11,7 @@ local Blocks = require("./blocks")
 local Carry = {}
 
 -- All that is counted.
-Carry.KINDS = { "wood", "ore", "track", "bomb" }
+Carry.KINDS = { "wood", "ore", "track", "bomb", "kit" }
 
 local packs = {}
 local SPEARS = {}
@@ -25,7 +25,8 @@ function Carry.of(character)
 	local k = tostring(character)
 	local pack = packs[k]
 	if not pack then
-		pack = { wood = 0, ore = 0, track = 0, bomb = 0, bombLevel = 1, blocks = Blocks.new() }
+		pack = { wood = 0, ore = 0, track = 0, bomb = 0, kit = 0, bombLevel = 1 }
+		pack.blocks = Blocks.new()
 		packs[k] = pack
 	end
 	return pack
@@ -42,12 +43,16 @@ function Carry.room(character, kind: string): number
 	if Carry.of(character).crate then
 		return 0
 	end
-	return math.max(State.carryLimit(State.who(character)) - Carry.stack(character, kind), 0)
+	local most = if kind == "kit"
+		then Tuning.kitsCarried
+		else State.carryLimit(State.who(character))
+	return math.max(most - Carry.stack(character, kind), 0)
 end
 
--- The hotbar: the gun, the tool or both tools, a spear for each thing carried, and on the far right the potions for
--- votes, the pipe bombs, and the claws.
-local GUN_SLOT, TOOL_SLOT, SKIP_SLOT, VOTE_SLOT, BOMB_SLOT, LAST_SLOT = 0, 1, 6, 7, 8, 9
+-- The hotbar: the gun, the tool or both tools, a spear for each thing carried, and on the far right first aid,
+-- the potions for votes, the pipe bombs, and the claws.
+local GUN_SLOT, TOOL_SLOT, KIT_SLOT = 0, 1, 5
+local SKIP_SLOT, VOTE_SLOT, BOMB_SLOT, LAST_SLOT = 6, 7, 8, 9
 local KINDS = { "wood", "ore", "track" }
 -- the most spears of a kind in one slot
 local STACK = 99
@@ -92,6 +97,7 @@ local function giveAt(character, slot: number, itemType, n: number)
 	end
 	free -= if pack.mounted then 1 else 0
 	free -= if pack.holds then 1 else 0
+	free -= if slot > KIT_SLOT and (pack.kits or 0) > 0 then 1 else 0
 	free -= if slot > SKIP_SLOT and pack.skips then 1 else 0
 	free -= if slot > VOTE_SLOT and pack.votes then 1 else 0
 	if slot > BOMB_SLOT and (pack.bombs or 0) > 0 then
@@ -112,7 +118,7 @@ end
 -- whether others took their place.
 local function syncBombs(character, held): (boolean, boolean)
 	local pack = Carry.of(character)
-	local have, want = pack.bombs or 0, pack.bomb
+	local have, want = pack.bombs or 0, if pack.crate then 0 else pack.bomb
 	local old = Assets.bombs[pack.bombsAs or pack.bombLevel].item
 	local new = Assets.bombs[pack.bombLevel].item
 	local swapped = false
@@ -132,6 +138,31 @@ local function syncBombs(character, held): (boolean, boolean)
 	return want == 0 and (held == old or held == new), swapped
 end
 
+-- How much first aid to have in the hotbar: none while everything else fills it.
+local function kitsShown(character): number
+	local pack = Carry.of(character)
+	if pack.crate then
+		return 0
+	end
+	local cost = Tuning.bridgeCost
+	local used = GUN_SLOT + 1 + #toolsOf(pack)
+	for _, on in
+		{
+			pack.wood > 0,
+			pack.ore > 0,
+			pack.track > 0,
+			pack.bomb > 0,
+			pack.wood >= cost or pack.ore >= cost,
+			pack.skipping == true,
+			pack.voting == true,
+			pack.mounted ~= nil,
+		}
+	do
+		used += if on then 1 else 0
+	end
+	return if used > LAST_SLOT then 0 else pack.kit
+end
+
 -- Puts the wagon that a character carries in its hands.
 function Carry.hold(character)
 	local pack = Carry.of(character)
@@ -146,13 +177,8 @@ function Carry.hold(character)
 	end
 end
 
--- Whether a character picked up its wagon a moment ago.
-function Carry.justHeld(character): boolean
-	return os.clock() - (Carry.of(character).heldAt or 0) < 1
-end
-
 -- Makes the spears match what a character carries, and the claws how many stretches of bridge that
--- makes.
+-- makes. While it carries a wagon, only the gun, the tools, and the wagon are in the hotbar.
 local function syncSpears(character)
 	local pack = Carry.of(character)
 	if not pack.spears or not character.alive or character.dead then
@@ -161,6 +187,13 @@ local function syncSpears(character)
 	local held = character.heldItem and character.heldItem.type
 	local slot, gone, swapped = character.equippedSlot, false, false
 	local arm = State.has("Arm", State.who(character)) + 1
+	local holds = pack.crate ~= nil
+	if pack.holds and not holds then
+		-- first, since the rest goes in the first free slots
+		character:RemoveItem(Assets.hold)
+		pack.holds = nil
+		gone = held == Assets.hold
+	end
 	for _, kind in KINDS do
 		local n = pack.spears[kind] or 0
 		if n > 0 and pack.arm ~= arm then
@@ -171,9 +204,18 @@ local function syncSpears(character)
 		end
 	end
 	pack.arm = arm
+	-- it makes room before the rest comes
+	local kits, hadKits = kitsShown(character), pack.kits or 0
+	if kits < hadKits then
+		character:RemoveItem(Assets.kit, hadKits - kits)
+		gone = gone or (kits == 0 and held == Assets.kit)
+		pack.kits = kits
+	end
 	for _, kind in KINDS do
 		local spear, have, want =
-			Assets.spears[kind][arm], pack.spears[kind] or 0, math.min(pack[kind], STACK)
+			Assets.spears[kind][arm],
+			pack.spears[kind] or 0,
+			if holds then 0 else math.min(pack[kind], STACK)
 		if want > have then
 			character:GiveItem(spear, want - have)
 		elseif want < have then
@@ -182,7 +224,7 @@ local function syncSpears(character)
 		end
 		pack.spears[kind] = want
 	end
-	local skipping = pack.skipping == true
+	local skipping = pack.skipping == true and not holds
 	if skipping and not pack.skips then
 		giveAt(character, SKIP_SLOT, Assets.skip, 1)
 	elseif pack.skips and not skipping then
@@ -190,7 +232,7 @@ local function syncSpears(character)
 		gone = gone or held == Assets.skip
 	end
 	pack.skips = skipping
-	local voting = pack.voting == true
+	local voting = pack.voting == true and not holds
 	if voting and not pack.votes then
 		giveAt(character, VOTE_SLOT, Assets.vote, 1)
 	elseif pack.votes and not voting then
@@ -202,6 +244,7 @@ local function syncSpears(character)
 	gone, swapped = gone or thrown, swapped or changedBombs
 	local cost = Tuning.bridgeCost
 	local have, want = pack.claws or 0, math.min(pack.wood // cost + pack.ore // cost, STACK)
+	want = if holds then 0 else want
 	if have == 0 and want > 0 then
 		giveAt(character, LAST_SLOT, Assets.claws, want)
 	elseif want > have then
@@ -211,17 +254,19 @@ local function syncSpears(character)
 		gone = gone or (want == 0 and held == Assets.claws)
 	end
 	pack.claws = want
-	-- a wagon fills the pack, so nothing else is in this slot
-	local holds = pack.crate ~= nil
+	-- only now everything that goes is gone, and the game drops what has no room
+	if hadKits == 0 and kits > 0 then
+		giveAt(character, KIT_SLOT, Assets.kit, kits)
+	elseif kits > hadKits then
+		character:GiveItem(Assets.kit, kits - hadKits)
+	end
+	pack.kits = kits
+	-- the first free slot is the one after the tools now
 	if holds and not pack.holds then
 		character:GiveItem(Assets.hold)
-		pack.holds, pack.heldAt = true, os.clock()
+		pack.holds = true
 		Carry.hold(character)
 		return
-	elseif pack.holds and not holds then
-		character:RemoveItem(Assets.hold)
-		pack.holds = nil
-		gone = gone or held == Assets.hold
 	end
 	if gone then
 		character:EquipSlot(if pack.tool then toolSlot(pack) else GUN_SLOT)
@@ -326,16 +371,11 @@ function Carry.take(character, kind: string, n: number, after: number?): number
 	return got
 end
 
--- A wagon takes both arms: it is carried alone. load is what the wagon keeps.
+-- A wagon takes both arms: the rest stays in the pack until it is put down. load is what the wagon keeps.
 function Carry.giveCrate(character, kind: string, load: any?): boolean
 	local pack = Carry.of(character)
 	if pack.crate then
 		return false
-	end
-	for _, other in Carry.KINDS do
-		if pack[other] > 0 then
-			return false
-		end
 	end
 	pack.crate, pack.crateLoad = kind, load
 	changed(character)
@@ -374,6 +414,7 @@ function Carry.equip(character)
 			and t ~= bombs
 			and t ~= pack.mounted
 			and t ~= Assets.hold
+			and t ~= Assets.kit
 			and t ~= Assets.vote
 			and t ~= Assets.skip
 		then
@@ -391,6 +432,9 @@ function Carry.equip(character)
 	end
 	if not has(character, bombs) then
 		pack.bombs = 0
+	end
+	if not has(character, Assets.kit) then
+		pack.kits = 0
 	end
 	if not has(character, Assets.vote) then
 		pack.votes = false
@@ -535,11 +579,40 @@ function Carry.nextGun(character)
 	character:EquipSlot(GUN_SLOT)
 end
 
+-- The tool that one of the two on a wagon gives to somebody: the other one than its own, whichever was
+-- clicked. One that has none or both gets the one it clicked.
+function Carry.offered(pack, clicked: string): string
+	if pack.both or not pack.tool then
+		return clicked
+	end
+	return if pack.tool == "axe" then "pickaxe" else "axe"
+end
+
 function Carry.setTool(character, name: string)
 	local pack = Carry.of(character)
 	pack.tool = name
 	Carry.equip(character)
 	character:EquipSlot(toolSlot(pack))
+end
+
+-- Puts a character's tool in its hands. One without a tool gets the one that fewer of the others have, so
+-- that axes and pickaxes take turns.
+function Carry.handTool(character, others)
+	local own = Carry.of(character).tool
+	if own then
+		Carry.setTool(character, own)
+		return
+	end
+	local n = { axe = 0, pickaxe = 0 }
+	for _, c in others do
+		local pack = Carry.of(c)
+		if c ~= character and pack.tool then
+			-- one with both keeps the one in hand when somebody else joins
+			local held = pack.both and c.heldItem and Assets.toolName(c.heldItem.type)
+			n[held or pack.tool] += 1
+		end
+	end
+	Carry.setTool(character, if n.pickaxe < n.axe then "pickaxe" else "axe")
 end
 
 -- Gives a character both tools, or takes the one away again that it didn't take last. Returns whether it
@@ -564,9 +637,12 @@ function Carry.empty(character)
 	for _, kind in Carry.KINDS do
 		if pack[kind] > 0 then
 			table.insert(out, {
-				kind = kind,
+				kind = if kind == "kit" then "health" else kind,
 				n = pack[kind],
-				load = if kind == "bomb" then { level = pack.bombLevel - 1 } else nil,
+				load = if kind == "bomb"
+					then { level = pack.bombLevel - 1 }
+					elseif kind == "kit" then { carried = true }
+					else nil,
 			})
 			pack[kind] = 0
 		end

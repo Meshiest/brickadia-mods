@@ -55,6 +55,12 @@ Train.NAMES = {
 -- What the wagons that make something need for it. Players load it into the wagon itself.
 Train.SUPPLY = { bomb = "ore", medic = "wood", tesla = "ore", mint = "track" }
 
+-- What the upgrade after a level adds to the damage of shots, given the damage at each level.
+local function moreDamage(damage: { number }, level: number): string
+	local more = damage[level + 2] / damage[level + 1] - 1
+	return `Shots do {hi(math.round(more * 100) .. "%")} more damage`
+end
+
 -- What the hatch on a wagon does, by the wagon's kind. prices has one entry per level, and
 -- detail(level) says what the next one after a level brings. second is what a Damage hatch does. A
 -- wagon's load has the level by the name key, or else level.
@@ -64,9 +70,11 @@ Train.UPGRADES = {
 		icon = "boxes-stacked",
 		prices = { 2, 5, 12, 25, 50, 90, 150, 250 },
 		detail = function()
-			return `Holds {hi(Tuning.storagePerLevel)} more wood and ore, and {hi(
-				Tuning.ammoPerLevel
-			)} more ammo`
+			local ammo = Tuning.ammoPerLevel * State.playing()
+			local meds = Tuning.medsPerLevel * State.playing()
+			return `Holds {hi(Tuning.storagePerLevel)} more wood and ore, {hi(ammo)} more ammo, and {hi(
+				meds
+			)} more meds`
 		end,
 	},
 	crafter = {
@@ -109,8 +117,7 @@ Train.UPGRADES = {
 		icon = "burst",
 		prices = { 4, 10, 24, 50, 100, 200 },
 		detail = function(level: number)
-			local more = Tuning.turretPower[level + 2] / Tuning.turretPower[1] - 1
-			return `Shots hit {hi(math.round(more * 100) .. "%")} harder than at first`
+			return moreDamage(Tuning.turretPower, level)
 		end,
 	},
 	mint = {
@@ -118,7 +125,7 @@ Train.UPGRADES = {
 		icon = "coins",
 		prices = { 10, 25, 55, 110, 200 },
 		detail = function(level: number)
-			return `Makes a gold from {hi(Tuning.mintTrack[level + 2])} track`
+			return `Makes {hi(Tuning.mintGold)} gold from {hi(Tuning.mintTrack[level + 2])} track`
 		end,
 	},
 	tesla = {
@@ -167,8 +174,7 @@ Train.UPGRADES = {
 			icon = "burst",
 			prices = { 5, 12, 26, 55, 100, 170, 280 },
 			detail = function(level: number)
-				local more = Tuning.gunnerDamage[level + 2] / Tuning.gunnerDamage[1] - 1
-				return `The minigun hits {hi(math.round(more * 100) .. "%")} harder than at first`
+				return moreDamage(Tuning.gunnerDamage, level)
 			end,
 		},
 	},
@@ -179,7 +185,8 @@ local function newStore()
 		wood = 0,
 		ore = 0,
 		track = 0,
-		ammo = Tuning.startAmmo,
+		ammo = Tuning.startAmmo * State.playing(),
+		meds = Tuning.startMeds * State.playing(),
 		craft = 0,
 		blocks = Blocks.new(),
 	}
@@ -221,9 +228,9 @@ end
 
 function Train.capacity(kind: string): number
 	if kind == "ammo" then
-		return Tuning.ammoMost
-			+ Tuning.crewAmmo * (State.crew() - 1)
-			+ Tuning.ammoPerLevel * levels("storage")
+		return (Tuning.ammoMost + Tuning.ammoPerLevel * levels("storage")) * State.playing()
+	elseif kind == "meds" then
+		return (Tuning.medsMost + Tuning.medsPerLevel * levels("storage")) * State.playing()
 	end
 	if kind == "track" then
 		return Tuning.trackPerCrafter * Train.count("crafter")
@@ -234,6 +241,19 @@ function Train.capacity(kind: string): number
 	-- always enough for a track, or there could be no more of them
 	return math.max(room, State.trackCost(), Tuning.brakeCost)
 		+ Blocks.saved(store.blocks, kind, store[kind])
+end
+
+-- How much ammo 1 ore makes, or how many meds 1 wood does.
+function Train.refill(kind: string): number
+	return (if kind == "meds" then Tuning.medsPerWood else Tuning.ammoPerOre) * State.playing()
+end
+
+-- Makes the ammo and the meds fit the players there are now, when there were a number of them before.
+-- Everyone's share stays the same.
+function Train.shareOut(before: number)
+	local by = State.playing() / before
+	store.ammo *= by
+	store.meds *= by
 end
 
 -- What a hatch of a wagon does, and the level it is at.
@@ -313,12 +333,12 @@ function Train.refusal(w, kind: string): string
 	local needs = Train.SUPPLY[w.kind]
 	if w.kind == "compactor" then
 		return if w.load.loose[kind]
-			then `The Compactor has no room for more {kind}`
+			then `Compactor is full of {kind}`
 			else "The Compactor only takes wood and ore"
 	end
 	return if needs and needs ~= kind
 		then `The {Train.NAMES[w.kind]} only takes {needs}`
-		else `The {if needs then Train.NAMES[w.kind] else "train"} has no room for more {kind}`
+		else `{if needs then Train.NAMES[w.kind] else "Train"} is full of {kind}`
 end
 
 -- The wagon that a brick is part of, or nil.
@@ -467,7 +487,7 @@ local function place(kind: string, s: number, load: any?)
 	w.rumble = Component.AudioEmitter:Get(follower.brick)
 	w.horn = {}
 	-- a part of a wagon that turns is a grid of its own, on a bearing
-	w.grids = { grid }
+	w.grids, w.seats = { grid }, {}
 	for _, e in spawned.entities do
 		if e ~= grid and typeof(e) == "Grid" then
 			table.insert(w.grids, e)
@@ -489,6 +509,7 @@ local function place(kind: string, s: number, load: any?)
 		local seat = Component.Seat:Get(b)
 		if seat then
 			w.seat = seat
+			table.insert(w.seats, seat)
 			table.insert(
 				w.entries,
 				Use.register({ b }, {
@@ -800,6 +821,33 @@ function Train.nearest(p, kind: string?)
 		end
 	end
 	return best, bestD, at
+end
+
+-- Whether a point is inside of a Passenger Princess wagon, between its floor and its roof.
+function Train.inside(w, p: Vector3): boolean
+	local seat = w.seats and w.seats[1]
+	if w.kind ~= "passenger" or not seat or not seat.alive then
+		return false
+	end
+	local at = w.grid.transform:InverseTransformPos(p)
+	local up = at.z - seat.brick.position.z
+	return math.abs(at.x) < 96 and math.abs(at.y) < 40 and up > -30 and up < 60
+end
+
+-- Who sits in a Passenger Princess wagon, by tostring(character).
+function Train.riders(): { [string]: boolean }
+	local out = {}
+	for _, w in wagons do
+		if w.kind == "passenger" and w.grid.alive then
+			for _, seat in w.seats or {} do
+				local c = seat.alive and seat.sittingCharacter
+				if c then
+					out[tostring(c)] = true
+				end
+			end
+		end
+	end
+	return out
 end
 
 -- Crafts track for dt seconds. Returns how much track it made.

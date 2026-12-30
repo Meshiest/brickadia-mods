@@ -4,6 +4,7 @@
 -- until it ends, and the wagon with the most votes joins the end of the train. Each one costs more
 -- than the last.
 
+local Helpers = require("@lib_helpers/server/api")
 local Tuning = require("./tuning")
 local Assets = require("./assets")
 local State = require("./state")
@@ -29,7 +30,7 @@ Shop.WAGONS = {
 	medic = { icon = "kit-medical", detail = "Makes first aid from wood" },
 	tesla = { icon = "bolt", detail = "Zaps the enemies near it, and needs ore" },
 	brake = { icon = "hand", detail = "Slows the train down for a moment" },
-	mint = { icon = "coins", detail = "Turns 10 track into 1 gold" },
+	mint = { icon = "coins", detail = "Turns 20 track into 3 gold" },
 	converter = { icon = "right-left", detail = "Turns wood into ore, and ore into wood" },
 	compactor = { icon = "compress", detail = "Presses 5 wood or ore into 1 block" },
 	passenger = { icon = "crown", detail = "Has 12 comfy seats, and does nothing else" },
@@ -205,18 +206,19 @@ function Shop.pick(character)
 		if State.crew() > 1 then
 			local name = character.player and character.player.displayName
 			hooks.chat(
-				`{Text.bold(hi(Text.name(name or "Someone")))} started a vote for a new wagon. `
+				`{Text.bold(hi(Helpers.escapeMarkup(name or "Someone")))} started a vote for a new wagon. `
 					.. "Hold the purple potion in your hotbar to pick one"
 			)
 		end
 	end
 	vote.by[who] = i
 	Assets.soundFor(character, "pickup")
-	local n = 0
-	for _, voter in hooks.voters() do
+	local n, all = 0, hooks.voters()
+	for _, voter in all do
 		n += if vote.by[voter] then 1 else 0
 	end
-	if n >= State.playing() then
+	-- those who are down can vote soon, and those who ride along vote too
+	if n >= math.max(State.playing(), #all) then
 		finish()
 	end
 end

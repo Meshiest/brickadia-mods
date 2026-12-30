@@ -114,8 +114,11 @@ end
 -- Notes that one of a squad has a player in its sights. The squad then takes aim, which is heard, and
 -- fires.
 function Squads.spot(squad, now: number)
-	if squad.waiting and flat(squad.prey.position, squad.center) > Tuning.squadUnits then
-		return
+	if squad.waiting then
+		local prey = squad.prey
+		if not prey or flat(prey.position, squad.center) > Tuning.squadUnits then
+			return
+		end
 	end
 	if now >= squad.restTill and now >= squad.firesTill then
 		squad.firesFrom = now + Tuning.squadAimSeconds
@@ -259,7 +262,7 @@ function Squads.step(all: { any }, first: number, now: number)
 		end
 		squad.center = sum / n
 		local prey = squad.prey
-		if not prey or not prey.alive or prey.dead or now > squad.preyAt then
+		if not prey or not table.find(all, prey) or now > squad.preyAt then
 			local bestD = math.huge
 			prey = nil
 			for _, c in all do

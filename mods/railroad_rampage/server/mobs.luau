@@ -13,6 +13,8 @@ local Loot = require("./loot")
 local Track = require("./track")
 local Train = require("./train")
 local Squads = require("./squads")
+local Natives = require("./natives")
+local Swarm = require("./swarm")
 local Dread = require("./dread")
 local hi = require("./text").hi
 
@@ -21,16 +23,21 @@ local Mobs = {}
 local BOOM = assert(Content.Explosion.Get("base:explosions/pipe_bomb"))
 
 local mobs = {}
--- players(): the living characters; knock(character, velocity, damage); afflict(character, kind); rng;
+-- players(): the living characters; targets(): those of them that enemies go for; knock(character, velocity, damage); afflict(character, kind); rng;
 -- firepower(): what all guns do in a second, and how many players that is for
+-- share(character): what one player can do in a second
 local hooks = {}
 -- the enemies that still come, one at a time: { heavy, gun, come() }
 local coming = {}
--- the living characters while the enemies think, so that they are only looked up once
-local crew = nil
+-- the living characters while the enemies think, and those they go for, so that they are only looked up once
+local crew, marks = nil, nil
 
 local function players()
 	return crew or hooks.players()
+end
+
+local function targets()
+	return marks or hooks.targets()
 end
 
 function Mobs.handlers(h)
@@ -122,11 +129,11 @@ local function goTo(mob, x: number, y: number, character)
 	end
 end
 
--- Walks a mob off the edge of the canyon and down its wall. Returns whether it still is on the
--- way.
+-- Walks a mob off the edge of the canyon and down its wall, to the ground or into a river. Returns
+-- whether it still is on the way.
 local function descend(mob): boolean
 	local p, over = mob.bot.position, mob.over
-	if p.z < over.z + 260 and mob.bot.isGrounded then
+	if mob.bot.isSwimming or p.z < over.z + 260 and mob.bot.isGrounded then
 		mob.over, mob.goal, mob.last, mob.around = nil, nil, nil, nil
 		mob.bot.botAI:StopMove()
 		return false
@@ -142,17 +149,45 @@ local function descend(mob): boolean
 	return true
 end
 
+-- Runs off along the route ahead with what it took. It is gone once it had a head start and is far from
+-- everyone.
+local function flee(mob)
+	local p, now = mob.bot.position, os.clock()
+	if now - mob.tookAt > Tuning.thiefSeconds then
+		local near = math.huge
+		for _, c in players() do
+			near = math.min(near, flat(c.position, p))
+		end
+		if near > Tuning.thiefUnits then
+			mob.loot = nil
+			return Mobs.remove(mob)
+		end
+	end
+	if mob.goal and mob.fleeTo and flat(p, mob.fleeTo) > 200 then
+		return goTo(mob, mob.fleeTo.x, mob.fleeTo.y)
+	end
+	local n = Map.nearest(Map.plan(), p.x, p.y, Track.firstNode())
+	for ahead = 8, 1, -1 do
+		local node = Map.node(n + ahead)
+		local tile = node and Map.tile(node.ix, node.iy)
+		if
+			tile
+			and not tile.gone
+			and (tile.kind ~= "tree" and tile.kind ~= "rock" or ahead == 1)
+		then
+			local x, y = Map.center(tile.ix, tile.iy)
+			mob.fleeTo = { x = x, y = y }
+			return goTo(mob, x, y)
+		end
+	end
+end
+
 -- Runs to the train, takes from its store, and makes off with it.
 local function thief(mob)
-	local p = mob.bot.position
 	if mob.loot then
-		goTo(mob, mob.homeX, mob.homeY)
-		if flat(p, { x = mob.homeX, y = mob.homeY }) < 100 then
-			mob.loot = nil
-			Mobs.remove(mob)
-		end
-		return
+		return flee(mob)
 	end
+	local p = mob.bot.position
 	local w, d, at = Train.nearest(p)
 	if not w then
 		return Mobs.wander(mob)
@@ -169,6 +204,7 @@ local function thief(mob)
 			local n = math.min(store[kind], 2)
 			store[kind] -= n
 			mob.loot = { kind = kind, n = n }
+			mob.tookAt = os.clock()
 			mob.goal = nil
 			Assets.sound("pickup", p, 0.8, 0.7)
 			hooks.say(`A thief took {hi(n)} {kind} from the train!`)
@@ -228,14 +264,14 @@ end
 local function brute(mob)
 	local p = mob.bot.position
 	local best, bestD = nil, 20 * Tuning.tileUnits
-	for _, c in players() do
+	for _, c in targets() do
 		local d = flat(p, c.position)
 		if d < bestD then
 			best, bestD = c, d
 		end
 	end
 	local prey = mob.hunts
-	if prey and (not prey.alive or prey.dead) then
+	if prey and not table.find(targets(), prey) then
 		mob.hunts = nil
 	elseif prey and bestD > DISTRACTED then
 		best, bestD = prey, flat(p, prey.position)
@@ -290,10 +326,12 @@ local function slam(mob, reach: number, damage: number)
 	shake(p, reach, damage, 600, 400, 0.5, mob)
 end
 
--- Jumps in a high arc to where a character is.
-local function pounce(mob, to: Vector3)
+-- Jumps in a high arc to a point. With a speed it goes about that fast, and lower.
+local function pounce(mob, to: Vector3, speed: number?)
 	local p = mob.bot.position
-	local time = math.clamp(flat(p, to) / 800, 0.9, 1.7)
+	local time = if speed
+		then math.clamp(flat(p, to) / speed, 0.55, 1.2)
+		else math.clamp(flat(p, to) / 800, 0.9, 1.7)
 	mob.goal, mob.last, mob.around = nil, nil, nil
 	mob.air = os.clock()
 	mob.bot:Launch(
@@ -308,7 +346,7 @@ end
 -- Somebody around a boss that it goes for next: anyone, so that nobody can count on being left alone.
 local function victim(mob)
 	local near = {}
-	for _, c in players() do
+	for _, c in targets() do
 		if flat(mob.bot.position, c.position) < Tuning.bossUnits then
 			table.insert(near, c)
 		end
@@ -330,7 +368,7 @@ local function railbreaker(mob)
 	end
 	if mob.air then
 		local since = now - mob.air
-		if since > 0.4 and bot.isGrounded or since > 4 then
+		if Natives.landed(bot, since) or since > 4 then
 			mob.air = nil
 			slam(mob, Tuning.bossSlamUnits, Tuning.bossSlamDamage)
 		end
@@ -389,7 +427,7 @@ local function stomper(mob)
 		return
 	elseif mob.air then
 		local since = now - mob.air
-		if since > 0.4 and bot.isGrounded or since > 4 then
+		if Natives.landed(bot, since) or since > 4 then
 			mob.air = nil
 			slam(mob, Tuning.stompUnits, Tuning.stompDamage)
 		end
@@ -409,7 +447,7 @@ local function stomper(mob)
 	if now > mob.leapAt and bot.isGrounded then
 		mob.leapAt = now + Tuning.stompSeconds * (0.8 + hooks.rng:next() * 0.4)
 		local best, bestD = nil, Tuning.stompLeapUnits
-		for _, c in players() do
+		for _, c in targets() do
 			local d = flat(p, c.position)
 			if d < bestD then
 				best, bestD = c, d
@@ -437,7 +475,7 @@ local function bomber(mob)
 		return
 	end
 	local best, bestD, who = nil, 20 * Tuning.tileUnits, nil
-	for _, c in players() do
+	for _, c in targets() do
 		local d = p:Dist(c.position)
 		if d < bestD then
 			best, bestD, who = c.position, d, c
@@ -457,7 +495,7 @@ local function bomber(mob)
 	end
 end
 
--- Whether nothing solid is between a bot's eyes and a character.
+-- Whether nothing that stops shots is between a bot's eyes and a character.
 local function sees(bot, character): boolean
 	local eye = bot.eyePosition
 	local to = character.eyePosition - eye
@@ -465,18 +503,16 @@ local function sees(bot, character): boolean
 	if far < 1 then
 		return true
 	end
-	for _, target in { Enum.TraceTarget.WorldStatic, Enum.TraceTarget.Brick } do
-		if Game.Raycast(eye, to / far, far, nil, target) then
-			return false
-		end
-	end
-	return true
+	-- what shots go through is no cover, such as a laser or a sign on the ground
+	local way, shots = to / far, Enum.TraceChannel.Projectile
+	return not Game.Raycast(eye, way, far, nil, Enum.TraceTarget.WorldStatic)
+		and not Game.Raycast(eye, way, far, shots, Enum.TraceTarget.Brick)
 end
 
 -- The closest player within reach that a bot sees, or nil. It looks at so many of them at most.
 local function closestSeen(bot, reach: number, most: number)
 	local near = {}
-	for _, c in players() do
+	for _, c in targets() do
 		local d = c.position:Dist(bot.position)
 		if d < reach then
 			table.insert(near, { c = c, d = d })
@@ -566,7 +602,7 @@ local function rocketeer(mob)
 	elseif now < (mob.readyAt or 0) then
 		return
 	end
-	local all, best, most = players(), nil, 0
+	local all, best, most = targets(), nil, 0
 	for _, c in all do
 		local n = 0
 		if c.position:Dist(bot.position) < Tuning.rocketTiles * Tuning.tileUnits then
@@ -667,8 +703,8 @@ local function raider(mob)
 	)
 end
 
--- A green plus that hops off somebody who was healed.
-local function plus(at: Vector3)
+-- A sign that hops off somebody.
+local function plus(at: Vector3, sign: string, r: number, g: number, b: number)
 	local spawned = Assets.prefab("mark"):Spawn(Transform(at, Quat.identity))
 	local grid = spawned and spawned.grid
 	if not grid then
@@ -680,9 +716,9 @@ local function plus(at: Vector3)
 		text.material = Enum.TextMaterial.Unlit
 		text.lineHeight = 26
 		text.overrideColor = true
-		text.color = ByteColor(70, 230, 90, 255)
+		text.color = ByteColor(r, g, b, 255)
 		text.outlineWidth = 3
-		text.text = "+"
+		text.text = sign
 	end
 	grid.velocity = Vector3(0, 0, 160)
 	task.delay(0.8, function()
@@ -711,7 +747,7 @@ local function healer(mob)
 			ai:AimAtCharacter(other)
 		end
 		other:Heal(other.maxHealth * Tuning.healShare)
-		plus(other.position + Vector3(0, 0, 60 * other.scale))
+		plus(other.position + Vector3(0, 0, 60 * other.scale), "+", 70, 230, 90)
 		Assets.sound("pickup", bot.position, 0.7, 1.5)
 	elseif mob.patient then
 		ai:ClearAim()
@@ -728,6 +764,50 @@ function Mobs.wander(mob)
 	end
 end
 
+-- Makes the enemies around a mob faster for a while. Returns how many there are.
+local function hurry(from, reach: number, seconds: number): number
+	local n, now = 0, os.clock()
+	for _, mob in mobs do
+		local k = Mobs.KINDS[mob.kind]
+		if
+			mob ~= from
+			and mob.bot
+			and mob.bot.alive
+			and mob.bot.botAI
+			and not (k.boss or k.still or k.squad or k.armed)
+			and mob.bot.position:Dist(from.bot.position) < reach
+		then
+			n += 1
+			if now > (mob.rushed or 0) then
+				plus(mob.bot.position + Vector3(0, 0, 55 * mob.bot.scale), "»", 255, 140, 30)
+			end
+			mob.rushed = now + seconds
+			mob.bot.botAI.runSpeed = mob.speed * Tuning.drumPace
+		end
+	end
+	return n
+end
+
+Natives.handlers({
+	players = targets,
+	steer = steer,
+	held = held,
+	fill = fillAmmo,
+	seen = closestSeen,
+	hurry = hurry,
+	pounce = pounce,
+	flat = flat,
+	sees = sees,
+	goTo = goTo,
+	brute = brute,
+	wander = function(mob)
+		return Mobs.wander(mob)
+	end,
+	hooks = function()
+		return hooks
+	end,
+})
+
 -- speed is a multiple of a player's, and so is health, but Boss sets it for heavy ones and limits it for
 -- the others. level is the first level it appears at, and weight is
 -- how common it is. gold is the chance to drop some, and push how hard a hit throws a player.
@@ -736,8 +816,9 @@ end
 -- screen. holds is what it has in its hands. One that is armed has a gun from Mobs.ARMS, and uses the
 -- game's own bot fighting instead of a think function. grows is how much more common it gets with each
 -- level. A still one never moves, and shot is what each of its shots does at the start of a run. One that
--- perches shoots from the rim of the canyon. One with a squad moves with others. A heavy one takes several players to bring down, and takes
--- the place of HEAVY others. heavy is its name.
+-- perches shoots from the rim of the canyon. One with a squad moves with others. A heavy one takes several
+-- players to bring down, and takes the place of HEAVY others. heavy is its name. pack is how common it is
+-- in a pack, where it comes. Swarms are made of light ones. looks is how many prefabs a kind has.
 Mobs.KINDS = {
 	thief = {
 		prefab = "mob_thief",
@@ -787,15 +868,53 @@ Mobs.KINDS = {
 		speed = 1.05,
 		level = 2,
 		weight = 3,
+		pack = 0.8,
 		gold = 0.6,
 		think = bomber,
+	},
+	-- each of these lives in one land
+	spitter = {
+		prefab = "mob_spitter",
+		health = 1.7,
+		speed = 0.8,
+		level = 0,
+		weight = 4,
+		pack = 1.5,
+		gold = 0.6,
+		think = Natives.spitter,
+	},
+	duelist = {
+		prefab = "mob_duelist",
+		health = 1.9,
+		speed = 1,
+		level = 0,
+		weight = 4,
+		pack = 1.5,
+		gold = 0.6,
+		damage = 9,
+		push = 160,
+		holds = "base:weapons/sabre",
+		think = Natives.duelist,
+	},
+	harpooner = {
+		prefab = "mob_harpooner",
+		health = 1.9,
+		speed = 0.8,
+		level = 0,
+		weight = 4,
+		pack = 1.5,
+		gold = 0.6,
+		damage = 12,
+		push = 160,
+		holds = "base:weapons/spear",
+		think = Natives.harpooner,
 	},
 	brute = {
 		prefab = "mob_brute",
 		health = 10,
 		speed = 0.75,
 		level = 3,
-		weight = 3,
+		weight = 2.4,
 		gold = 2,
 		damage = 25,
 		push = 450,
@@ -836,27 +955,20 @@ Mobs.KINDS = {
 			pitch = 0.5,
 		},
 	},
-	-- these stay on the rim of the canyon
+	-- one on a stand beside the route
 	sniper = {
 		prefab = "mob_sniper",
 		health = 1.6,
 		speed = 1,
-		level = 4,
+		level = 2,
 		weight = 0,
 		gold = 1,
 		still = true,
-		perches = true,
-		shot = 24,
+		lift = 150,
 		holds = "base:weapons/sniper_rifle",
-		think = gunner,
-		fire = {
-			aim = "snipeAimSeconds",
-			fires = "snipeFireSeconds",
-			rest = "snipeRestSeconds",
-			tiles = "snipeTiles",
-			pitch = 2.2,
-		},
+		think = Swarm.sniper,
 	},
+	-- one that stays on the rim of the canyon
 	rocketeer = {
 		prefab = "mob_rocketeer",
 		health = 2.5,
@@ -889,21 +1001,95 @@ Mobs.KINDS = {
 		level = 0,
 		weight = 0,
 		gold = 0.25,
+		pack = 3,
 		damage = 10,
 		push = 160,
 		climbs = true,
 		horde = true,
 		tiers = true,
+		looks = 4,
+		light = true,
 		holds = "base:weapons/claws",
 		think = brute,
 	},
 	-- and these among them
+	runner = {
+		prefab = "mob_runner",
+		health = 0.6,
+		speed = 1.7,
+		level = 0,
+		weight = 0,
+		pack = 2.5,
+		gold = 0.25,
+		damage = 7,
+		push = 90,
+		climbs = true,
+		horde = true,
+		light = true,
+		holds = "base:weapons/claws",
+		think = Swarm.runner,
+	},
+	hopper = {
+		prefab = "mob_hopper",
+		health = 0.7,
+		speed = 0.8,
+		level = 0,
+		weight = 0,
+		pack = 2.5,
+		gold = 0.3,
+		damage = 7,
+		push = 100,
+		horde = true,
+		light = true,
+		holds = "base:weapons/claws",
+		think = Swarm.hopper,
+	},
+	pitcher = {
+		prefab = "mob_pitcher",
+		health = 0.8,
+		speed = 0.75,
+		level = 0,
+		weight = 0,
+		pack = 2,
+		gold = 0.3,
+		horde = true,
+		holds = "base:weapons/claws",
+		think = Swarm.pitcher,
+	},
+	digger = {
+		prefab = "mob_digger",
+		health = 1,
+		speed = 0.75,
+		level = 1,
+		weight = 0,
+		pack = 2,
+		gold = 0.35,
+		damage = 9,
+		push = 140,
+		horde = true,
+		holds = "base:weapons/pickaxe",
+		think = Swarm.digger,
+	},
+	drummer = {
+		prefab = "mob_drummer",
+		health = 1.4,
+		speed = 0.85,
+		level = 1,
+		weight = 0,
+		pack = 0.8,
+		most = 2,
+		gold = 0.6,
+		horde = true,
+		holds = "base:weapons/claws",
+		think = Swarm.drummer,
+	},
 	frost = {
 		prefab = "mob_frost",
 		health = 1.4,
 		speed = 0.85,
 		level = 1,
 		weight = 0,
+		pack = 1.2,
 		gold = 0.35,
 		damage = 8,
 		push = 120,
@@ -919,6 +1105,7 @@ Mobs.KINDS = {
 		speed = 1,
 		level = 1,
 		weight = 0,
+		pack = 1.2,
 		gold = 0.35,
 		damage = 6,
 		push = 120,
@@ -961,23 +1148,47 @@ function Mobs.share(n: number, kind: string): number
 	return if EVERYWHERE[kind] then 1 else Tuning.foes[Map.biome(n).kit.foes][kind] or 0
 end
 
--- A brute, or one that leaps, around route tile n.
-local function heavyKind(n: number): string
-	return if State.level() >= Mobs.KINDS.stomper.level
-			and hooks.rng:next() < 0.45 * Mobs.share(n, "stomper")
-		then "stomper"
-		else "brute"
+-- A brute, or one that leaps, around route tile n. Sometimes nil, for a smaller enemy in place of a brute.
+function Mobs.heavyKind(n: number): string?
+	if
+		State.level() >= Mobs.KINDS.stomper.level
+		and hooks.rng:next() < 0.45 * Mobs.share(n, "stomper")
+	then
+		return "stomper"
+	end
+	return if hooks.rng:next() < Tuning.bruteShare then "brute" else nil
 end
 
--- What the next one of a horde around route tile n is: a zombie, or one with frost or fire.
-local function hordeKind(n: number): string
-	local roll = hooks.rng:next()
-	for _, kind in { "frost", "fire" } do
-		if State.level() >= Mobs.KINDS[kind].level then
-			roll -= Tuning.elementShare * Mobs.share(n, kind)
-			if roll < 0 then
-				return kind
-			end
+-- What can come in a pack around route tile n at a level: a list of { kind, weight }, always in the same
+-- order.
+function Mobs.packKinds(n: number, level: number, share: any?): { { kind: string, weight: number } }
+	local list = {}
+	for kind, k in Mobs.KINDS do
+		local weight = if k.pack and level >= k.level
+			then k.pack * (share or Mobs.share)(n, kind)
+			else 0
+		if weight > 0 then
+			table.insert(list, { kind = kind, weight = weight })
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.kind < b.kind
+	end)
+	return list
+end
+
+-- What the next one of a pack around route tile n is.
+function Mobs.packKind(n: number): string
+	local list, total = Mobs.packKinds(n, State.level()), 0
+	for _, one in list do
+		total += one.weight
+	end
+	local roll = hooks.rng:next() * total
+	for _, one in list do
+		roll -= one.weight
+		if roll < 0 then
+			local most = Mobs.KINDS[one.kind].most
+			return if most and Mobs.count(one.kind) >= most then "zombie" else one.kind
 		end
 	end
 	return "zombie"
@@ -1059,8 +1270,8 @@ function Mobs.remove(mob)
 end
 
 -- Makes a mob of a kind on a tile, or at a point at the edge of the canyon above it. Returns nil where
--- the ground isn't solid yet, since the mob would fall through it.
-function Mobs.spawn(kind: string, tile, edge: Vector3?)
+-- the ground isn't solid yet, since the mob would fall through it. A weak one is as at the start of a run.
+function Mobs.spawn(kind: string, tile, edge: Vector3?, weak: boolean?)
 	local x, y = Map.center(tile.ix, tile.iy)
 	local k = Mobs.KINDS[kind]
 	local ground, inside = Ground.at(x, y, tile.top)
@@ -1069,8 +1280,8 @@ function Mobs.spawn(kind: string, tile, edge: Vector3?)
 	end
 	local at = edge or Vector3(x, y, ground)
 	-- above the bumps of the ground, which would block it
-	local tier = if k.tiers then Mobs.tier(State.level(), hooks.rng:next()) else 1
-	local prefab = if k.tiers then `{k.prefab}_{tier}` else k.prefab
+	local tier = if k.tiers and not weak then Mobs.tier(State.level(), hooks.rng:next()) else 1
+	local prefab = if k.looks then `{k.prefab}_{hooks.rng:int(1, k.looks)}` else k.prefab
 	local placed = Assets.place(prefab, at.x, at.y, at.z + 12)
 	if not placed or #placed.bricks == 0 then
 		return nil
@@ -1087,12 +1298,13 @@ function Mobs.spawn(kind: string, tile, edge: Vector3?)
 	local firepower = if k.boss then all else nil
 	-- a boss has none of its own
 	local usual = (k.health or 1) * Tuning.tierHealth[tier]
-	local health = usual * (1 + Tuning.healthPerLevel * State.level()) * State.tough()
+	local health = usual * (if weak then 1 else State.stronger()) * State.tough()
 	spawner.healthMultiplier = if firepower
 		then Boss.health(firepower) / 100
 		elseif k.heavy then Boss.together(all, playing, k.health) * State.tough() / 100
-		else math.min(
+		else math.clamp(
 			health * State.forCrew(Tuning.crewHealth),
+			if weak then 0 else Boss.least(all, playing, usual) * State.tough() / 100,
 			Boss.alone(all, playing, usual) / 100
 		)
 	local arms = if k.armed then Mobs.ARMS[tier] else nil
@@ -1114,8 +1326,6 @@ function Mobs.spawn(kind: string, tile, edge: Vector3?)
 		firepower = firepower,
 		shares = {},
 		tile = tile,
-		homeX = x,
-		homeY = y,
 		born = os.clock(),
 		over = if edge then Vector3(x, y, tile.top) else nil,
 	}
@@ -1207,7 +1417,7 @@ local function counts(mob, amount: number, character): number
 	end
 	local player = character and character.player
 	local who = if player then State.who(character) else "train"
-	local share = if player then State.firepower(who) else mob.firepower * Tuning.bossTrain
+	local share = if player then hooks.share(character) else mob.firepower * Tuning.bossTrain
 	return Boss.allow(mob.shares, who, share, amount, os.clock())
 end
 
@@ -1339,14 +1549,14 @@ local function died(mob)
 		Loot.drop(mob.loot.kind, mob.loot.n, p.x, p.y, p.z, "hop")
 	end
 	if rng:next() < goldChance(mob.kind) then
-		Loot.drop("gold", 1, p.x, p.y, p.z, "hop")
+		Loot.drop("gold", State.coins(1), p.x, p.y, p.z, "hop")
 	end
 	if mob.kind == "healer" or rng:next() < 0.15 then
 		Loot.drop("health", 1, p.x, p.y, p.z, "hop")
 	end
 	if mob.kind == "boss" then
 		Dread.play(mob.bot, "fall")
-		Loot.drop("gold", 5, p.x, p.y, p.z, "hop")
+		Loot.drop("gold", State.coins(5), p.x, p.y, p.z, "hop")
 		Loot.drop(rng:pick(Assets.CRATES), 1, p.x, p.y, p.z, true)
 		hooks.say("The Railbreaker is down! It dropped a wagon")
 		hooks.blueprint()
@@ -1473,6 +1683,10 @@ function Mobs.behind(was: any, near: number, limit: number, now: number): (any, 
 end
 
 local function left(mob): boolean
+	-- one that got away with something leaves by itself
+	if mob.loot then
+		return false
+	end
 	local p, near = mob.bot.position, math.huge
 	local list = players()
 	if #list == 0 then
@@ -1492,11 +1706,11 @@ end
 
 -- Brings an enemy that was left behind back: a new one of its kind comes close to the train.
 local function bringBack(mob)
-	local k, escaped = Mobs.KINDS[mob.kind], mob.loot ~= nil
-	mob.stray, mob.loot = nil, nil
+	local k = Mobs.KINDS[mob.kind]
+	mob.stray = nil
 	free(mob)
-	if not k.boss and not k.still and not escaped then
-		Mobs.spawnNear(Track.node(Train.at()) + 2, mob.kind, false, true)
+	if not k.boss and not k.still then
+		Mobs.spawnNear(Track.node(Train.at()) + 2, mob.kind)
 	end
 end
 
@@ -1603,8 +1817,136 @@ function Mobs.stun(mob, amount: number, seconds: number)
 		if mob.fires then
 			mob.fires = false
 			mob.bot.botAI:SetItemInput(Enum.WeaponInput.PrimaryFire, false)
+			if mob.held then
+				mob.held[Enum.WeaponInput.PrimaryFire] = false
+			end
 		end
 	end
+end
+
+-- Gets a mob that swims for too long to dry ground, on its way to the closest player. Returns whether it
+-- is on its way there.
+local function ashore(mob): boolean
+	local bot, now, swim = mob.bot, os.clock(), mob.swim
+	local p, ai = bot.position, bot.botAI
+	if bot.isSwimming then
+		swim = swim or { since = now }
+		swim.seen, mob.swim = now, swim
+	elseif not swim then
+		return false
+	elseif bot.isGrounded and p.z > (Ground.water() or p.z) or now - swim.seen > 2 then
+		mob.swim = nil
+		if swim.to and ai then
+			mob.goal, mob.around, mob.last = nil, nil, nil
+			ai:StopMove()
+		end
+		return false
+	end
+	if now - swim.since < Tuning.swimSeconds or not ai then
+		return false
+	end
+	if not swim.to then
+		local goal, near = p, math.huge
+		for _, c in targets() do
+			local d = flat(c.position, p)
+			if d < near then
+				goal, near = c.position, d
+			end
+		end
+		swim.to = Ground.shore(p, goal)
+		if not swim.to then
+			bringBack(mob)
+			return true
+		end
+		ai:StopMove()
+	end
+	if now - swim.since > Tuning.swimMost then
+		mob.swim = nil
+		bot.transform = Transform(swim.to + Vector3(0, 0, 60 * bot.scale), bot.transform.rotation)
+		bot.velocity = Vector3(0, 0, 0)
+		return true
+	end
+	steer(mob, swim.to.x, swim.to.y, 0)
+	return true
+end
+
+-- A place to stand on that is higher than p, toward a player, or nil. It is the one from which the least
+-- is left to climb.
+local function ledge(p, scale: number, goal): Vector3?
+	local ahead = math.atan2(goal.y - p.y, goal.x - p.x)
+	local best, least = nil, math.huge
+	for _, turn in { 0, 0.45, -0.45, 0.95, -0.95 } do
+		for far = 80, 400, 64 do
+			local x, y = p.x + math.cos(ahead + turn) * far, p.y + math.sin(ahead + turn) * far
+			local z, inside = Ground.at(x, y, p.z + Tuning.climbMost)
+			local rise = z and z - p.z or 0
+			if not z or inside or rise < Tuning.climbLeast or rise > Tuning.climbMost then
+				continue
+			end
+			local score = math.max(goal.z - z, 0) + 0.3 * far + 60 * math.abs(turn)
+			if score < least and not Map.blocker(x, y, 30 * scale) then
+				-- flat enough to stay on
+				local a, b = Ground.at(x + 20, y, z), Ground.at(x, y + 20, z)
+				if a and b and math.abs(a - z) < 25 and math.abs(b - z) < 25 then
+					best, least = Vector3(x, y, z), score
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- Gets a mob up to a player that it can't walk to, as from the bottom of a valley, ledge by ledge.
+-- Returns whether it is in the air.
+local function climb(mob): boolean
+	local bot, now, hop = mob.bot, os.clock(), mob.hop
+	local p = bot.position
+	if hop then
+		if now - hop.at < 3 and not Natives.landed(bot, now - hop.at) then
+			-- the wall takes its speed on the way up
+			steer(mob, hop.to.x, hop.to.y, 0)
+			return true
+		end
+		mob.hop, mob.goal, mob.last, mob.around, mob.climb = nil, nil, nil, nil, nil
+		bot.botAI:StopMove()
+		return false
+	elseif mob.air or mob.plan or mob.fuse or mob.loot or not bot.isGrounded then
+		return false
+	end
+	local goal, near = nil, 14 * Tuning.tileUnits
+	for _, c in targets() do
+		local d = c.position:Dist(p)
+		if d < near then
+			goal, near = c, d
+		end
+	end
+	local was = mob.climb
+	if not goal or goal.position.z - p.z < 70 then
+		mob.climb = nil
+		return false
+	elseif not was or near < was.near - Tuning.climbGain then
+		mob.climb = { near = near, at = now }
+		return false
+	elseif now - was.at < Tuning.climbSeconds then
+		return false
+	end
+	mob.climb = nil
+	-- one with a gun stays where it can shoot from
+	if (mob.arms or mob.squad) and sees(bot, goal) then
+		return false
+	end
+	local to = ledge(p, bot.scale, goal.position)
+	if not to then
+		return false
+	end
+	-- high enough to come down on the ledge
+	local over = to.z - (p.z - 45 * bot.scale) + 70
+	local up = math.sqrt(2 * GRAVITY * over)
+	local time = up / GRAVITY + math.sqrt(2 * 70 / GRAVITY)
+	bot.botAI:StopMove()
+	bot:Launch(Vector3((to.x - p.x) / time, (to.y - p.y) / time, up))
+	mob.hop = { to = to, at = now }
+	return true
 end
 
 -- Gives a mob the tile under it when the one it came from fell away behind the train. A boss with none
@@ -1621,15 +1963,28 @@ local function moveOn(mob)
 	end
 end
 
+-- The game aims for a bandit that isn't in a squad, and can't be told to leave somebody alone. So this makes
+-- a raider of it, which this mod aims.
+local function enlist(mob)
+	local ai = mob.bot:SetBotAI(AI)
+	if ai then
+		mob.kind = "raider"
+		mob.arms = mob.arms and { damage = mob.arms.damage * Tuning.squadHarm }
+		mob.speed *= Mobs.KINDS.raider.speed
+		ai.runSpeed = mob.speed
+	end
+end
+
 function Mobs.think()
 	-- in case the last time ended early
-	crew = nil
+	crew, marks = nil, nil
 	local one = table.remove(coming, 1)
 	if one then
 		one.come()
 	end
-	crew = hooks.players()
-	Squads.step(crew, Track.firstNode(), os.clock())
+	crew, marks = hooks.players(), hooks.targets()
+	local sparing = hooks.sparing()
+	Squads.step(marks, Track.firstNode(), os.clock())
 	for i = #mobs, 1, -1 do
 		local mob = mobs[i]
 		if mob.dead then
@@ -1655,10 +2010,19 @@ function Mobs.think()
 			putBeside(mob, rail)
 		elseif mob.over and mob.bot.botAI and descend(mob) then
 			continue
+		elseif not Mobs.KINDS[mob.kind].still and ashore(mob) then
+			continue
+		elseif not Mobs.KINDS[mob.kind].still and mob.bot.botAI and climb(mob) then
+			continue
 		elseif fell(mob) or not Mobs.KINDS[mob.kind].still and trapped(mob) then
 			free(mob)
 		elseif os.clock() < (mob.stunned or 0) then
 			continue
+		elseif mob.rushed and os.clock() > mob.rushed and mob.bot.botAI then
+			mob.rushed = nil
+			mob.bot.botAI.runSpeed = mob.speed
+		elseif sparing and mob.kind == "bandit" then
+			enlist(mob)
 		elseif Mobs.KINDS[mob.kind].think then
 			local k = Mobs.KINDS[mob.kind]
 			local busy = k.boss or k.still or k.squad or mob.fuse or mob.loot or mob.air or mob.plan
@@ -1667,21 +2031,53 @@ function Mobs.think()
 			end
 		end
 	end
-	crew = nil
+	crew, marks = nil, nil
+end
+
+-- Whether a place is far enough from the train and all players for an enemy to appear.
+local function unseen(x: number, y: number, z: number): boolean
+	local far = Tuning.spawnTiles * Tuning.tileUnits
+	local _, train = Train.nearest(Vector3(x, y, z))
+	if train and train < far then
+		return false
+	end
+	for _, c in players() do
+		if flat(c.position, { x = x, y = y }) < far then
+			return false
+		end
+	end
+	return true
+end
+
+-- Whether no player can see somebody who stands at a point.
+local function hidden(p: Vector3): boolean
+	local at = p + Vector3(0, 0, 50)
+	for _, c in players() do
+		local way = at - (c.position + Vector3(0, 0, 25))
+		local far = way:Len()
+		if not Game.Raycast(at - way, way / far, far, nil, Enum.TraceTarget.WorldStatic) then
+			return false
+		end
+	end
+	return true
+end
+
+local function apart(p: Vector3): boolean
+	return unseen(p.x, p.y, p.z)
 end
 
 -- Adds a mob at the edge of the canyon around route tile n. side is 1 for north and -1 for
 -- south.
-local function spawnAbove(n: number, kind: string, side: number)
+local function spawnAbove(n: number, kind: string, side: number, weak: boolean?)
 	local node = Map.node(n)
 	local tile = node and Map.tile(node.ix, node.iy)
-	local edge = tile and Map.rim(n, side)
-	return edge and Mobs.spawn(kind, tile, edge)
+	local edge = tile and Map.ledge(n, side, apart, hidden)
+	return edge and Mobs.spawn(kind, tile, edge, weak)
 end
 
 -- The part of the route where a random player is, or nil when none is near it.
 local function whereOneIs(): number?
-	local all = players()
+	local all = targets()
 	local p = #all > 0 and all[hooks.rng:int(1, #all)].position
 	return if p and Map.under(p) then Map.nodeAt(p.x, p.y, Track.firstNode()) else nil
 end
@@ -1695,38 +2091,61 @@ function Mobs.banditRoom(): number
 	return math.max(Tuning.mostBandits - n, 0)
 end
 
--- Adds a pack of zombies around route tile n or a player. They walk over the edge of the canyon where
--- there is one, and some have guns farther on. With stay it keeps to n. They come one at a time, so that
--- they don't all have to be made at once. Returns how many.
-function Mobs.pack(n: number, stay: boolean?): number
+-- What a swarm around route tile n is made of: one of the light kinds that come there.
+local function swarmKind(n: number): string
+	local list = {}
+	for _, one in Mobs.packKinds(n, State.level()) do
+		if Mobs.KINDS[one.kind].light then
+			table.insert(list, one.kind)
+		end
+	end
+	return hooks.rng:pick(list)
+end
+
+-- Adds a pack around route tile n or a player. They walk over the edge of the canyon where there is one,
+-- and some have guns farther on. Now and then it is a swarm: more of them, all of one kind, and as weak as
+-- at the start of a run. With stay it keeps to n. They come one at a time, so that they don't all have to
+-- be made at once. Returns how many.
+function Mobs.pack(n: number, stay: boolean?, swarm: boolean?): number
 	local rng = hooks.rng
+	local room = State.mostMobs() - Mobs.load()
+	if swarm == nil then
+		swarm = State.level() >= Tuning.swarmLevel and rng:next() < Tuning.swarmShare
+	end
 	-- never past the most that can be around
-	local size = math.min(State.packSize(rng:next()), State.mostMobs() - Mobs.load())
+	local size = State.packSize(rng:next())
+	size = math.min(if swarm then math.round(size * Tuning.swarmSize) else size, room)
 	local prey = if not stay and rng:next() < Tuning.packHunts then whereOneIs() else nil
 	local guns = math.min(math.round(size * State.packGuns()), Mobs.banditRoom())
-	if Squads.on() or Mobs.share(n, "bandit") == 0 then
+	if swarm then
+		guns = 0
+	elseif Squads.on() or Mobs.share(n, "bandit") == 0 then
 		-- they come in squads instead, or not at all
 		size, guns = math.max(size - guns, 1), 0
 	end
+	local all = if swarm then swarmKind(n) else nil
 	local side = if rng:next() < 0.5 then 1 else -1
 	local from = if prey then prey + rng:int(-2, 2) else n + rng:int(-1, 6)
 	local i, left = 0, size
 	while left > 0 do
 		i += 1
 		local at = from + i // 2 * (if i % 2 == 0 then 1 else -1)
-		local heavy = i > guns and left >= HEAVY and rng:next() < State.heavyShare()
+		local big = not swarm and i > guns and left >= HEAVY and rng:next() < State.heavyShare()
+		local heavy = if big then Mobs.heavyKind(at) else nil
 		left -= if heavy then HEAVY else 1
-		local kind = if heavy then heavyKind(at) else hordeKind(at)
+		local kind = all or heavy or Mobs.packKind(at)
 		local armed = i <= guns
 		table.insert(coming, {
-			heavy = heavy,
+			heavy = heavy ~= nil,
 			gun = armed,
 			come = function()
 				-- the game moves those with guns, and they don't find the way down
 				if armed then
-					Mobs.spawnNear(prey or n, "bandit", false, prey ~= nil)
-				elseif not (spawnAbove(at, kind, side) or spawnAbove(at, kind, -side)) then
-					Mobs.spawnNear(prey or n, kind, false, prey ~= nil)
+					Mobs.spawnNear(prey or n, "bandit")
+				elseif
+					not (spawnAbove(at, kind, side, swarm) or spawnAbove(at, kind, -side, swarm))
+				then
+					Mobs.spawnNear(prey or n, kind, swarm)
 				end
 			end,
 		})
@@ -1747,6 +2166,7 @@ function Mobs.squad(n: number): number
 	local from = (prey or n) + rng:int(-2, 6)
 	local healers = if State.level() >= Mobs.KINDS.healer.level then 1 else 0
 	local squad = Squads.new(size + healers)
+	local way = if rng:next() < 0.5 then 1 else -1
 	-- whether they come over the edge: all of them do, or none
 	local above = true
 	for i = 1, size + healers do
@@ -1762,7 +2182,7 @@ function Mobs.squad(n: number): number
 					mob = spawnAbove(at, kind, side)
 					above = mob ~= nil and mob ~= false
 				end
-				mob = mob or Mobs.spawnNear(from, kind, false, true)
+				mob = mob or Mobs.spawnNear(from, kind, false, way)
 				squad.coming -= 1
 				if mob then
 					Squads.join(squad, mob)
@@ -1790,7 +2210,11 @@ function Mobs.perch(n: number, kind: string)
 		local eye, goal = edge + Vector3(0, 0, 75), Vector3(x, y, tile.top + 60)
 		local way = goal - eye
 		local far = way:Len()
-		if not Game.Raycast(eye, way / far, far, nil, Enum.TraceTarget.WorldStatic) then
+		local reach = Tuning.rocketTiles * Tuning.tileUnits * 0.9
+		if
+			far < reach
+			and not Game.Raycast(eye, way / far, far, nil, Enum.TraceTarget.WorldStatic)
+		then
 			local mob = Mobs.spawn(kind, tile, edge)
 			if mob then
 				mob.over = nil
@@ -1810,10 +2234,24 @@ function Mobs.perched(): number
 	return n
 end
 
--- Adds a mob on open ground around route tile n, away from players: a random one that this
--- level allows, or the kind given. With above it comes over the edge of the canyon, if there
--- is one, and with close it can be closer to n and to players.
-function Mobs.spawnNear(n: number, kind: string?, above: boolean?, close: boolean?)
+-- The first route tile from n on, ahead with way 1 and back with -1, where one can appear in the open.
+local function unseenFrom(n: number, way: number): number?
+	for i = n, n + way * 40, way do
+		local node = Map.node(i)
+		if node then
+			local x, y = Map.center(node.ix, node.iy)
+			if unseen(x, y, node.top) then
+				return i
+			end
+		end
+	end
+	return nil
+end
+
+-- Adds an enemy that comes to route tile n: a random one that this level allows, or the kind given. It
+-- comes over the edge of the canyon if it can, or else over open ground from way ahead, or from behind with
+-- way -1.
+function Mobs.spawnNear(n: number, kind: string?, weak: boolean?, way: number?)
 	local rng = hooks.rng
 	if not kind then
 		local names, total = {}, 0
@@ -1828,7 +2266,7 @@ function Mobs.spawnNear(n: number, kind: string?, above: boolean?, close: boolea
 			end
 		end
 		-- a land can have none of them yet
-		kind = hordeKind(n)
+		kind = Mobs.packKind(n)
 		table.sort(names)
 		local roll = rng:next() * total
 		for _, name in names do
@@ -1840,29 +2278,25 @@ function Mobs.spawnNear(n: number, kind: string?, above: boolean?, close: boolea
 		end
 	end
 	-- only those this mod walks find the way down
-	if above and Mobs.KINDS[kind].think then
+	if Mobs.KINDS[kind].think and not Mobs.KINDS[kind].boss then
 		local side = if rng:next() < 0.5 then 1 else -1
-		local at = n + rng:int(-1, 8)
-		-- one side can be too far for its ground to be solid
-		local mob = spawnAbove(at, kind, side) or spawnAbove(at, kind, -side)
-		if mob then
-			return mob
+		-- some places have no ledge, or no solid ground yet
+		for _ = 1, Tuning.ledgeTries do
+			local at = n + rng:int(-1, 8)
+			local mob = spawnAbove(at, kind, side, weak) or spawnAbove(at, kind, -side, weak)
+			if mob then
+				return mob
+			end
 		end
 	end
-	local away = (if close then Tuning.packTiles else 4) * Tuning.tileUnits
-	local all = players()
-	for _ = 1, 30 do
-		local node = Map.node(n + rng:int(-4, if close then 4 else 12))
+	way = way or if rng:next() < 0.5 then 1 else -1
+	local from = unseenFrom(n, way :: number) or unseenFrom(n, -(way :: number))
+	for _ = 1, if from then 30 else 0 do
+		local node = Map.node((from :: number) + rng:int(-2, 2))
 		local tile = node and Map.tile(node.ix + rng:int(-5, 5), node.iy + rng:int(-5, 5))
 		if tile and tile.kind == "open" then
 			local x, y = Map.center(tile.ix, tile.iy)
-			local clear = true
-			for _, c in all do
-				if flat(c.position, { x = x, y = y }) < away then
-					clear = false
-				end
-			end
-			local mob = clear and Mobs.spawn(kind, tile)
+			local mob = unseen(x, y, tile.top) and Mobs.spawn(kind, tile, nil, weak)
 			if mob then
 				return mob
 			end
@@ -1878,11 +2312,9 @@ function Mobs.trickle(n: number)
 	return Mobs.spawnNear(
 		prey or n,
 		if rng:next() < State.heavyShare()
-			then heavyKind(prey or n)
-			elseif rng:next() < 0.75 then hordeKind(prey or n)
-			else nil,
-		rng:next() < Tuning.edgeChance,
-		prey ~= nil
+			then Mobs.heavyKind(prey or n) or Mobs.packKind(prey or n)
+			elseif rng:next() < 0.65 then Mobs.packKind(prey or n)
+			else nil
 	)
 end
 
@@ -1894,11 +2326,14 @@ end
 -- Sends some enemies for one player, who is around route tile n, and calls came for each that found room.
 function Mobs.hunt(prey, n: number, size: number, came: () -> ())
 	for i = 1, size do
-		local strong = i == 1 and State.level() >= Mobs.KINDS.brute.level
+		local big = i == 1
+			and State.level() >= Mobs.KINDS.brute.level
+			and hooks.rng:next() < Tuning.huntHeavy
+		local strong = if big then Mobs.heavyKind(n) else nil
 		table.insert(coming, {
-			heavy = strong,
+			heavy = strong ~= nil,
 			come = function()
-				local mob = Mobs.spawnNear(n, if strong then "brute" else hordeKind(n), false, true)
+				local mob = Mobs.spawnNear(n, strong or Mobs.packKind(n))
 				if mob then
 					mob.hunts = prey
 					came()
@@ -1908,15 +2343,19 @@ function Mobs.hunt(prey, n: number, size: number, came: () -> ())
 	end
 end
 
--- Adds a gunner nest beside route tile n, where it sees the route but isn't in the way, and with nobody
--- close. Returns it, or nil when there is no place for one.
-function Mobs.nest(n: number)
+-- Adds one that stays in its place beside route tile n, where it sees the route but isn't in the way, and
+-- with nobody close: a gunner in a nest or a sniper on a stand. Returns it, or nil when there is no place
+-- for one.
+function Mobs.nest(n: number, kind: string)
 	local rng = hooks.rng
+	local lift = Mobs.KINDS[kind].lift
+	-- how many tiles from the route
+	local least, most = if lift then 5 else 2, if lift then 12 else 5
 	for _ = 1, 16 do
 		local node = Map.node(n + rng:int(1, 10))
-		local dx, dy = rng:int(-5, 5), rng:int(-5, 5)
+		local dx, dy = rng:int(-most, most), rng:int(-most, most)
 		local tile = node
-			and math.max(math.abs(dx), math.abs(dy)) >= 2
+			and math.max(math.abs(dx), math.abs(dy)) >= least
 			and Map.tile(node.ix + dx, node.iy + dy)
 		if not tile or tile.kind ~= "open" then
 			continue
@@ -1938,11 +2377,16 @@ function Mobs.nest(n: number)
 		local route = Map.tile(node.ix, node.iy)
 		if clear and route then
 			local rx, ry = Map.center(node.ix, node.iy)
-			local eye = Vector3(x, y, Map.height(tile, x, y) + 80)
+			local floor = Vector3(x, y, Map.height(tile, x, y) + (lift or 0))
+			local eye = floor + Vector3(0, 0, 80)
 			local to = Vector3(rx, ry, Map.height(route, rx, ry) + 60) - eye
 			local far = to:Len()
 			if not Game.Raycast(eye, to / far, far, nil, Enum.TraceTarget.WorldStatic) then
-				return Mobs.spawn("gunner", tile)
+				local mob = Mobs.spawn(kind, tile, if lift then floor else nil)
+				if mob then
+					mob.over = nil
+				end
+				return mob
 			end
 		end
 	end
@@ -1964,10 +2408,11 @@ function Mobs.start()
 			adopt(e.character, tostring(e.spawner))
 		end
 	end)
-	-- the way down into the canyon doesn't hurt
+	-- the way down into the canyon doesn't hurt, and neither do their own jumps and dashes
 	Character.Damage:Intercept(function(e)
 		for _, mob in mobs do
-			if mob.bot == e.entity and mob.over and not mob.hurting and not e.attackerPlayer then
+			local moves = mob.over or mob.air or mob.plan
+			if mob.bot == e.entity and moves and not mob.hurting and not e.attackerPlayer then
 				e:Cancel()
 			end
 		end
@@ -2012,7 +2457,7 @@ function Mobs.start()
 			end
 		elseif shooter then
 			e.damage = 0
-			if table.find(players(), target) then
+			if shooter.arms and table.find(players(), target) then
 				local n, kind = shooter.arms.damage * State.harm(), e.damageType
 				task.defer(function()
 					if target.alive and not target.dead then
