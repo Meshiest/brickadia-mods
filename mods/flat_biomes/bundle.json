@@ -1,0 +1,40 @@
+{
+	"type": "Mod",
+	"id": "f700f835-04ec-4118-92a3-6b629cd3e86d",
+	"modId": "flat_biomes",
+	"name": "Plate but Wilds",
+	"version": "1.0.0",
+	"galleryVersion": 1,
+	"tags": [
+		"7b1345a9-5d15-5694-8909-ed491b4797b7"
+	],
+	"authors": [
+		{
+			"id": "60eab7e7-9aa9-4647-83e4-6ce4ec66ae7d",
+			"name": "cake"
+		}
+	],
+	"createdAt": "0001.01.01-00.00.00",
+	"updatedAt": "0001.01.01-00.00.00",
+	"description": "Adds a flat biome to wilds that is entirely studs\r\n\r\nRequires the Wilds map. Enable under Set From Mod in Terrain Settings",
+	"color":
+	{
+		"r": 1,
+		"g": 1,
+		"b": 1,
+		"a": 1
+	},
+	"dependencies": [
+		{
+			"id": "00000000-0000-0000-0000-000000000000",
+			"modId": "base",
+			"name": "",
+			"version": ">=0.4.0",
+			"type": "Required",
+			"order": "After",
+			"bAutoDetected": false
+		}
+	],
+	"gameVersion": "",
+	"aiDisclosure": "Partial"
+}
